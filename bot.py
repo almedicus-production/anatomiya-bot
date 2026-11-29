@@ -243,21 +243,18 @@ def find_figure_path(fig_name):
 
 # --- HANDLERS ---
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    safe_name = (user.first_name or "Talaba").replace("<", "&lt;").replace(">", "&gt;")
-    
     text = (
-        f"💀 <b>Assalomu alaykum, {safe_name}!</b>\n\n"
-        f"<b>Anatomiya Yordamchi</b> — Tibbiyot oliygohlari 2-kurs talabalari uchun "
-        f"Odam anatomiyasi fanidan og'zaki imtihonga tayyorlovchi rasmiy intellektual tizimiga xush kelibsiz!\n\n"
-        f"📚 <b>Tizim imkoniyatlari:</b>\n"
-        f"• 🏛️ <b>Barcha 50 ta imtihon bileti</b> (100% rasmiy darslik asosida)\n"
-        f"• 📝 <b>250 ta savolning to'liq javoblari</b>, lotincha terminlari va topografiyasi\n"
-        f"• 📖 <b>A.G'. Ahmedov darsligidagi rasmiy sahifalar (HD sifatda)</b>\n"
-        f"• 🎲 <b>Haqiqiy imtihon simulyatori</b> (tasodifiy bilet tanlash)\n"
-        f"• 🔍 <b>Tezkor anatomik qidiruv</b> (suyak, mushak, a'zo, nerv yoki qon tomir)\n"
-        f"• 📱 <b>Telegram MiniApp</b> — interaktiv ko'rinishda biletlarni o'rganish\n\n"
-        f"👇 <b>Boshlash uchun quyidagi menyudan tanlang yoki MiniApp-ni oching:</b>"
+        "👋 <b>Assalomu alaykum!</b> Anatomiyadan imtihonga tayyorlanish yordamchi botiga xush kelibsiz!\n\n"
+        "Ushbu bot sizga anatomiya fanidan imtihonga tayyorgarlik ko‘rish, bilimlaringizni mustahkamlash va "
+        "kerakli ma’lumotlarni o‘zlashtirishda oz bo‘lsa-da yordam berish maqsadida yaratildi.\n\n"
+        "🤝 Umid qilamanki, ushbu loyihani yaratish yo‘lida qilgan mehnatimni qadrlaysiz.\n\n"
+        "⚠️ <b>Muhim ogohlantirish!</b>\n"
+        "Bot taqdim etadigan javoblarda ayrim xatoliklar, noaniqliklar yoki kamchiliklar bo‘lishi mumkin. "
+        "Shu sababli ma’lumotlarni imkon qadar darsliklar va ishonchli ilmiy manbalar bilan solishtirib tekshirishingiz tavsiya etiladi.\n\n"
+        "📚 Bot imtihonga tayyorgarlik jarayonida sizga yordamchi vosita sifatida yaratilgan. "
+        "Yakuniy bilim va natija esa, albatta, o‘z ustingizda ishlashingizga bog‘liq.\n\n"
+        "❤️ <b>Imtihonlarda barchangizga omad tilayman!</b>\n"
+        "<i>Ehtirom bilan, loyiha asoschisi.</i>"
     )
     
     inline_btns = []
