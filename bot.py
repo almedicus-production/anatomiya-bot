@@ -41,7 +41,7 @@ load_dotenv()
 
 # --- CONFIGURATION ---
 BOT_TOKEN = os.getenv("ANATOMY_BOT_TOKEN", os.getenv("TELEGRAM_BOT_TOKEN", "9174943118:AAGiWUngZpcGNGEyK9IVpSjBqkA08vPIBrU"))
-HTTP_PORT = int(os.getenv("ANATOMY_HTTP_PORT", "8085"))
+HTTP_PORT = int(os.getenv("PORT", os.getenv("ANATOMY_HTTP_PORT", "8085")))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 EXAM_DIR = os.path.abspath(os.path.join(BASE_DIR, "..", "anatomy-exam"))
 CF_PATH = os.path.abspath(os.path.join(BASE_DIR, "..", "cloudflared.exe"))
@@ -69,21 +69,38 @@ if os.path.exists(DATA_PATH):
 TICKETS = ANATOMY_DATA.get("tickets", [])
 TICKETS_BY_NUM = {t["ticket"]: t for t in TICKETS}
 
-# --- LIGHTWEIGHT HTTP SERVER FOR MINI APP ---
+# --- LIGHTWEIGHT HTTP SERVER FOR MINI APP & RENDER HEALTH CHECK ---
 class QuietHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=EXAM_DIR, **kwargs)
+        if os.path.exists(EXAM_DIR):
+            super().__init__(*args, directory=EXAM_DIR, **kwargs)
+        else:
+            super().__init__(*args, **kwargs)
+
+    def do_GET(self):
+        if self.path in ["/", "/health", "/ping"]:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"Anatomiya Bot is Healthy and Running 24/7!")
+            return
+        if os.path.exists(EXAM_DIR):
+            return super().do_GET()
+        else:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"OK")
 
     def log_message(self, format, *args):
         pass  # Quiet logging
 
 def start_local_web_server():
     try:
-        server = HTTPServer(("127.0.0.1", HTTP_PORT), QuietHandler)
-        logger.info(f"Local Mini App server listening on http://127.0.0.1:{HTTP_PORT} (Serving {EXAM_DIR})")
+        server = HTTPServer(("0.0.0.0", HTTP_PORT), QuietHandler)
+        logger.info(f"Health check & Web server listening on port {HTTP_PORT}")
         server.serve_forever()
     except Exception as e:
-        logger.warning(f"Could not start local server on port {HTTP_PORT}: {e}")
+        logger.warning(f"Could not start web/health server on port {HTTP_PORT}: {e}")
 
 # --- AUTOMATIC HTTPS TUNNEL MANAGER (CLOUDFLARE TUNNEL) ---
 tunnel_process = None
