@@ -677,7 +677,8 @@ async def users_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         status_badge = "🌟 PRO" if u.get("is_pro") else "🆓 Bepul"
         uname = f"@{u.get('username')}" if u.get("username") else "usernamesiz"
         joined = u.get("created_at") or u.get("updated_at") or "—"
-        msg += f"{idx}. <b>{u.get('full_name', 'Noma\'lum')}</b> ({uname})\n"
+        full_name = u.get("full_name") or "Noma'lum"
+        msg += f"{idx}. <b>{full_name}</b> ({uname})\n"
         msg += f"   • ID: <code>{uid}</code> | {status_badge}\n"
         msg += f"   • Vaqti: {joined}\n\n"
         
