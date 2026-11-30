@@ -14,6 +14,7 @@ import logging
 import threading
 import subprocess
 import urllib.request
+import urllib.parse
 from datetime import datetime
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 from dotenv import load_dotenv
@@ -35,7 +36,8 @@ from telegram.ext import (
     MessageHandler,
     CallbackQueryHandler,
     ContextTypes,
-    filters
+    filters,
+    TypeHandler
 )
 
 load_dotenv()
@@ -100,6 +102,34 @@ def set_user_pro(user_id: int, status: bool = True, username: str = "", full_nam
     users[uid_str]["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     save_users(users)
 
+def track_user(user):
+    if not user or not getattr(user, "id", None):
+        return
+    users = load_users()
+    uid_str = str(user.id)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if uid_str not in users:
+        users[uid_str] = {
+            "is_pro": (user.id == ADMIN_ID),
+            "username": getattr(user, "username", "") or "",
+            "full_name": getattr(user, "full_name", "") or "",
+            "created_at": now_str,
+            "last_active": now_str
+        }
+        logger.info(f"✨ Yangi foydalanuvchi bazaga qo'shildi: {uid_str} ({users[uid_str]['full_name']})")
+        save_users(users)
+    else:
+        changed = False
+        if not users[uid_str].get("full_name") and getattr(user, "full_name", ""):
+            users[uid_str]["full_name"] = user.full_name
+            changed = True
+        if not users[uid_str].get("username") and getattr(user, "username", ""):
+            users[uid_str]["username"] = user.username
+            changed = True
+        users[uid_str]["last_active"] = now_str
+        if changed:
+            save_users(users)
+
 # Ensure admin is always in users.json
 _initial_users = load_users()
 if str(ADMIN_ID) not in _initial_users:
@@ -132,7 +162,87 @@ class QuietHandler(SimpleHTTPRequestHandler):
         else:
             super().__init__(*args, **kwargs)
 
+    def do_OPTIONS(self):
+        self.send_response(200)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
+    def do_POST(self):
+        if self.path in ["/api/ping_user", "/api/register_user"]:
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                body = self.rfile.read(length)
+                data = json.loads(body.decode("utf-8")) if body else {}
+                uid = data.get("id")
+                if uid:
+                    users = load_users()
+                    uid_str = str(uid)
+                    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    fname = f"{data.get('first_name', '')} {data.get('last_name', '')}".strip() or "Talaba"
+                    uname = data.get("username", "") or ""
+                    if uid_str not in users:
+                        users[uid_str] = {
+                            "is_pro": (int(uid) == ADMIN_ID),
+                            "username": uname,
+                            "full_name": fname,
+                            "created_at": now_str,
+                            "last_active": now_str
+                        }
+                        logger.info(f"✨ MiniApp orqali yangi foydalanuvchi: {uid_str} ({fname})")
+                    else:
+                        users[uid_str]["last_active"] = now_str
+                        if uname and not users[uid_str].get("username"):
+                            users[uid_str]["username"] = uname
+                        if fname and not users[uid_str].get("full_name"):
+                            users[uid_str]["full_name"] = fname
+                    save_users(users)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(b'{"ok": true}')
+                return
+            except Exception as e:
+                logger.error(f"Error in do_POST /api/ping_user: {e}")
+                self.send_response(500)
+                self.end_headers()
+                return
+
     def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path in ["/api/ping_user", "/api/register_user"]:
+            try:
+                qs = urllib.parse.parse_qs(parsed.query)
+                uid = qs.get("id", [None])[0] or qs.get("uid", [None])[0]
+                if uid:
+                    users = load_users()
+                    uid_str = str(uid)
+                    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    fname = qs.get("name", ["Talaba"])[0]
+                    uname = qs.get("username", [""])[0]
+                    if uid_str not in users:
+                        users[uid_str] = {
+                            "is_pro": (int(uid) == ADMIN_ID),
+                            "username": uname,
+                            "full_name": fname,
+                            "created_at": now_str,
+                            "last_active": now_str
+                        }
+                        logger.info(f"✨ MiniApp GET ping: {uid_str} ({fname})")
+                    else:
+                        users[uid_str]["last_active"] = now_str
+                    save_users(users)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(b'{"ok": true}')
+                return
+            except Exception as e:
+                logger.error(f"Error in GET ping_user: {e}")
+
         if self.path in ["/", "/health", "/ping"]:
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
@@ -292,16 +402,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     # Save user into database
     if user:
-        users = load_users()
-        uid_str = str(user.id)
-        if uid_str not in users:
-            users[uid_str] = {
-                "is_pro": (user.id == ADMIN_ID),
-                "username": user.username or "",
-                "full_name": user.full_name or "",
-                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            }
-            save_users(users)
+        track_user(user)
 
     # Check if user passed "pro" in start
     if args and args[0].lower() == "pro":
@@ -987,6 +1088,10 @@ async def chat_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         # Search in dataset
         await search_handler(update, context, text)
 
+async def global_user_tracker(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update and update.effective_user:
+        track_user(update.effective_user)
+
 def main():
     logger.info("Initializing Anatomiya Yordamchi Bot & MiniApp...")
     
@@ -999,6 +1104,9 @@ def main():
 
     # 3. Build Telegram Bot Application
     app = ApplicationBuilder().token(BOT_TOKEN).build()
+    
+    # Global User Tracker (captures ANY user interaction: /start, buttons, text, photos)
+    app.add_handler(TypeHandler(Update, global_user_tracker), group=-1)
     
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("bilet", bilet_command))
