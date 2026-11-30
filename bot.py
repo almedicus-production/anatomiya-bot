@@ -16,7 +16,7 @@ import subprocess
 import urllib.request
 import urllib.parse
 from datetime import datetime
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from dotenv import load_dotenv
 
 from telegram import (
@@ -261,11 +261,30 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
 def start_local_web_server():
     try:
-        server = HTTPServer(("0.0.0.0", HTTP_PORT), QuietHandler)
+        server = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), QuietHandler)
         logger.info(f"Health check & Web server listening on port {HTTP_PORT}")
         server.serve_forever()
     except Exception as e:
         logger.warning(f"Could not start web/health server on port {HTTP_PORT}: {e}")
+
+# --- KEEP-AWAKE WATCHER (PREVENTS RENDER FROM SLEEPING 24/7) ---
+def keep_awake_worker():
+    """Pings external Render URL every 8 minutes to prevent sleep (identical to Gistologiya Bot)."""
+    render_url = os.getenv("RENDER_EXTERNAL_URL", "https://anatomiya-bot.onrender.com")
+    health_url = f"{render_url.rstrip('/')}/health"
+    time.sleep(45)
+    logger.info(f"Keep-alive watcher activated for {health_url}")
+    while True:
+        try:
+            req = urllib.request.Request(
+                health_url,
+                headers={"User-Agent": "Anatomiya-KeepAwake/1.0"}
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                logger.info(f"Keep-alive self-ping: status {resp.status}")
+        except Exception as e:
+            logger.warning(f"Keep-alive ping warning: {e}")
+        time.sleep(480) # Every 8 minutes
 
 # --- PERMANENT TELEGRAM MENU BUTTON MANAGER ---
 def set_telegram_menu_url(url=None):
@@ -1102,7 +1121,10 @@ def main():
     # 2. Set permanent WebApp Telegram Menu Button
     threading.Thread(target=set_telegram_menu_url, daemon=True).start()
 
-    # 3. Build Telegram Bot Application
+    # 3. Start Keep-Awake Self-Ping Thread (24/7 Sleep Prevention on Render)
+    threading.Thread(target=keep_awake_worker, daemon=True).start()
+
+    # 4. Build Telegram Bot Application
     app = ApplicationBuilder().token(BOT_TOKEN).build()
     
     # Global User Tracker (captures ANY user interaction: /start, buttons, text, photos)
@@ -1124,7 +1146,7 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, chat_message_handler))
     
     logger.info("Bot application built! Polling starting...")
-    app.run_polling()
+    app.run_polling(drop_pending_updates=True)
 
 if __name__ == "__main__":
     main()
