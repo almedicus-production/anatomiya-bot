@@ -238,19 +238,29 @@ def get_pro_message_text():
         "3. Administrator chekni tasdiqlashi bilan barcha 50 ta bilet siz uchun bir zumda ochiladi! ✅"
     )
 
-# --- KEYBOARDS ---
-def get_main_reply_keyboard():
+# --- WEBAPP URL & KEYBOARDS ---
+def get_webapp_url(user_id: int = 0) -> str:
+    if user_id and is_user_pro(user_id):
+        return f"{WEBAPP_URL}?pro=1&uid={user_id}"
+    return WEBAPP_URL
+
+def get_main_reply_keyboard(user_id: int = 0):
     rows = []
+    is_pro = is_user_pro(user_id) if user_id else False
+    w_url = f"{WEBAPP_URL}?pro=1&uid={user_id}" if is_pro else WEBAPP_URL
     if WEBAPP_URL:
-        rows.append([KeyboardButton("📱 Anatomiya WebApp (Interaktiv)", web_app=WebAppInfo(url=WEBAPP_URL))])
+        btn_text = "📱 Anatomiya WebApp (🌟 PRO)" if is_pro else "📱 Anatomiya WebApp (Interaktiv)"
+        rows.append([KeyboardButton(btn_text, web_app=WebAppInfo(url=w_url))])
+    
+    pro_btn_text = "🌟 PRO Faol (50 Bilet)" if is_pro else "⭐ PRO Obuna (9 000 so'm)"
     rows.extend([
         [KeyboardButton("🎲 Tasodifiy Bilet Olish (Imtihon)")],
         [KeyboardButton("📋 Biletlar Ro'yxati"), KeyboardButton("🔍 Qidiruv (Termin/A'zo)")],
-        [KeyboardButton("⭐ PRO Obuna (9 000 so'm)"), KeyboardButton("ℹ️ Imtihon Yo'riqnomasi")]
+        [KeyboardButton(pro_btn_text), KeyboardButton("ℹ️ Imtihon Yo'riqnomasi")]
     ])
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
-def get_ticket_inline_keyboard(ticket_num):
+def get_ticket_inline_keyboard(ticket_num: int, user_id: int = 0):
     t_obj = TICKETS_BY_NUM.get(ticket_num)
     if not t_obj:
         return None
@@ -270,8 +280,9 @@ def get_ticket_inline_keyboard(ticket_num):
     ]
 
     if WEBAPP_URL:
+        w_url = get_webapp_url(user_id)
         buttons.append([
-            InlineKeyboardButton("📱 Ushbu Biletni WebApp-da Ochish", web_app=WebAppInfo(url=f"{WEBAPP_URL}"))
+            InlineKeyboardButton("📱 Ushbu Biletni WebApp-da Ochish", web_app=WebAppInfo(url=w_url))
         ])
 
     buttons.append([
@@ -350,18 +361,26 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "<i>Ehtirom bilan, loyiha asoschisi.</i>"
     )
     
+    is_pro = is_user_pro(user.id) if user else False
+    w_url = get_webapp_url(user.id if user else 0)
+
     inline_btns = []
     if WEBAPP_URL:
         inline_btns.append([
-            InlineKeyboardButton("📱 Anatomiya WebApp-ni Ochish", web_app=WebAppInfo(url=WEBAPP_URL))
+            InlineKeyboardButton("📱 Anatomiya WebApp (PRO)" if is_pro else "📱 Anatomiya WebApp-ni Ochish", web_app=WebAppInfo(url=w_url))
         ])
     inline_btns.append([
         InlineKeyboardButton("🎲 Tasodifiy Bilet", callback_data="btn_rand_ticket"),
         InlineKeyboardButton("📋 Biletlar Ro'yxati", callback_data="btn_tickets_list")
     ])
-    inline_btns.append([
-        InlineKeyboardButton("⭐ PRO Obuna (9 000 so'm)", callback_data="btn_buy_pro")
-    ])
+    if is_pro:
+        inline_btns.append([
+            InlineKeyboardButton("🌟 PRO Faol (50 Bilet Ochiq)", callback_data="btn_pro_status")
+        ])
+    else:
+        inline_btns.append([
+            InlineKeyboardButton("⭐ PRO Obuna (9 000 so'm)", callback_data="btn_buy_pro")
+        ])
 
     await update.message.reply_text(
         text,
@@ -371,7 +390,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     await update.message.reply_text(
         "💡 <i>Quyidagi qulay menyudan foydalanishingiz mumkin:</i>",
-        reply_markup=get_main_reply_keyboard(),
+        reply_markup=get_main_reply_keyboard(user.id if user else 0),
         parse_mode="HTML"
     )
 
@@ -702,7 +721,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data = query.data
     user_id = query.from_user.id
     
-    if data == "btn_buy_pro":
+    if data in ["btn_buy_pro", "btn_pro_status"]:
         await pro_command(update, context)
     elif data == "btn_rand_ticket":
         await random_ticket_handler(update, context)
@@ -722,21 +741,30 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         
         try:
+            student_w_url = f"{WEBAPP_URL}?pro=1&uid={target_uid}"
             student_btns = [
+                [InlineKeyboardButton("📱 Anatomiya WebApp (🌟 PRO Ochish)", web_app=WebAppInfo(url=student_w_url))],
                 [InlineKeyboardButton("📋 50 ta Biletlar Ro'yxati", callback_data="btn_tickets_list")],
                 [InlineKeyboardButton("🎲 Tasodifiy Bilet", callback_data="btn_rand_ticket")]
             ]
-            if WEBAPP_URL:
-                student_btns.insert(0, [InlineKeyboardButton("📱 Anatomiya WebApp-ni Ochish", web_app=WebAppInfo(url=WEBAPP_URL))])
                 
             await context.bot.send_message(
                 chat_id=target_uid,
                 text=(
                     "🎉 <b>TABRIKLAYMIZ! PRO OBUNANGIZ FAOLLASHTIRILDI!</b>\n\n"
                     "Endi siz uchun barcha 50 ta imtihon bileti, to'liq javoblar va A.G'. Ahmedov darsligi rasmlari to'liq ochiq!\n\n"
+                    "📱 MiniApp-da ochish uchun quyidagi <b>«📱 Anatomiya WebApp (🌟 PRO Ochish)»</b> tugmasini bosing.\n"
+                    "<i>(Agar WebApp-da qulf ko'rinsa, tezkor faollashtirish kodingiz: <code>4916</code>)</i>\n\n"
                     "Imtihondan a'lo baho olishingizga tilakdoshmiz! 🌟"
                 ),
                 reply_markup=InlineKeyboardMarkup(student_btns),
+                parse_mode="HTML"
+            )
+            # Also send updated main reply keyboard
+            await context.bot.send_message(
+                chat_id=target_uid,
+                text="🌟 <i>PRO menyuingiz yangilandi:</i>",
+                reply_markup=get_main_reply_keyboard(target_uid),
                 parse_mode="HTML"
             )
         except Exception as e:
@@ -874,7 +902,7 @@ async def chat_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         await random_ticket_handler(update, context)
     elif text in ["📋 Biletlar Ro'yxati", "📋 50 ta Biletlar Ro'yxati"]:
         await list_tickets_handler(update, context)
-    elif text in ["⭐ PRO Obuna (9 000 so'm)", "⭐ PRO Obuna"]:
+    elif text in ["⭐ PRO Obuna (9 000 so'm)", "⭐ PRO Obuna", "🌟 PRO Faol (50 Bilet)", "🌟 PRO Faol"]:
         await pro_command(update, context)
     elif text == "🔍 Qidiruv (Termin/A'zo)":
         await update.message.reply_text(
