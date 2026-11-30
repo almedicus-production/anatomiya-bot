@@ -631,33 +631,111 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.error(f"Failed to forward payment photo to Admin ({ADMIN_ID}): {e}")
 
 # --- ADMIN MANAGEMENT COMMANDS ---
+def resolve_target_user(args, reply_msg=None):
+    users = load_users()
+    if reply_msg and reply_msg.from_user and reply_msg.from_user.id != ADMIN_ID:
+        return reply_msg.from_user.id, users.get(str(reply_msg.from_user.id), {})
+    if args:
+        arg = args[0].strip()
+        if arg.isdigit():
+            uid = int(arg)
+            return uid, users.get(str(uid), {})
+        clean_name = arg.lstrip("@").lower()
+        for uid_str, udata in users.items():
+            if udata.get("username", "").lower() == clean_name:
+                return int(uid_str), udata
+    return None, None
+
 async def grant_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         return
-    if not context.args or not context.args[0].isdigit():
-        await update.message.reply_text("Foydalanish: <code>/grant [user_id]</code>", parse_mode="HTML")
+    
+    reply_msg = update.message.reply_to_message if update.message else None
+    target_uid, udata = resolve_target_user(context.args, reply_msg)
+    
+    if not target_uid:
+        users = load_users()
+        free_users = [(k, v) for k, v in users.items() if not v.get("is_pro") and int(k) != ADMIN_ID]
+        help_text = (
+            "💡 <b>PRO obuna berish (/grant yoki /grand):</b>\n\n"
+            "Foydalanish usullari:\n"
+            "• <code>/grant [ID]</code> — Masalan: <code>/grant 8570057999</code>\n"
+            "• <code>/grant [username]</code> — Masalan: <code>/grant @baffoyevaa</code>\n\n"
+        )
+        if free_users:
+            help_text += "📋 <b>Hozirgi bepul foydalanuvchilar:</b>\n"
+            for f_uid, f_data in free_users:
+                uname = f"@{f_data.get('username')}" if f_data.get("username") else "usernamesiz"
+                fname = f_data.get("full_name") or "Talaba"
+                help_text += f"• {fname} ({uname}): <code>/grant {f_uid}</code>\n"
+        else:
+            help_text += "<i>Hozircha bazada bepul foydalanuvchilar yo'q.</i>"
+        await update.message.reply_text(help_text, parse_mode="HTML")
         return
-    target_uid = int(context.args[0])
+
     set_user_pro(target_uid, True)
-    await update.message.reply_text(f"✅ Foydalanuvchi <code>{target_uid}</code> ga PRO obuna berildi!", parse_mode="HTML")
+    uname = f"@{udata.get('username')}" if udata.get("username") else ""
+    fname = udata.get("full_name") or "Foydalanuvchi"
+    
+    # Update student menu button to PRO
     try:
+        req = urllib.request.Request(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/setChatMenuButton",
+            data=json.dumps({
+                "chat_id": target_uid,
+                "menu_button": {
+                    "type": "web_app",
+                    "text": "📱 Anatomiya (PRO)",
+                    "web_app": {"url": f"{WEBAPP_URL}?pro=1"}
+                }
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"}
+        )
+        urllib.request.urlopen(req, timeout=5)
+    except Exception as e:
+        logger.warning(f"Could not update menu button for {target_uid}: {e}")
+
+    # Notify student with direct WebApp button and PIN
+    try:
+        student_w_url = f"{WEBAPP_URL}?pro=1&uid={target_uid}"
+        student_btns = [
+            [InlineKeyboardButton("📱 Anatomiya WebApp (🌟 PRO Ochish)", web_app=WebAppInfo(url=student_w_url))],
+            [InlineKeyboardButton("📋 50 ta Biletlar Ro'yxati", callback_data="btn_tickets_list")],
+            [InlineKeyboardButton("🎲 Tasodifiy Bilet", callback_data="btn_rand_ticket")]
+        ]
         await context.bot.send_message(
             chat_id=target_uid,
-            text="🎉 <b>Tabriklaymiz! Sizga administrator tomonidan PRO obuna berildi!</b>\n\nBarcha 50 ta bilet ochiq.",
+            text=(
+                "🎉 <b>TABRIKLAYMIZ! PRO OBUNANGIZ FAOLLASHTIRILDI!</b>\n\n"
+                "Administrator tomonidan sizga barcha 50 ta imtihon bileti, to'liq javoblar va A.G'. Ahmedov darsligi rasmlari to'liq ochiq qilindi! ✅\n\n"
+                "📱 MiniApp-da ochish uchun quyidagi <b>«📱 Anatomiya WebApp (🌟 PRO Ochish)»</b> tugmasini bosing.\n"
+                "<i>(Agar WebApp-da qulf ko'rinsa, tezkor faollashtirish kodingiz: <code>4916</code>)</i>\n\n"
+                "Imtihondan a'lo baho olishingizga tilakdoshmiz! 🌟"
+            ),
+            reply_markup=InlineKeyboardMarkup(student_btns),
             parse_mode="HTML"
         )
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(f"Failed to notify user {target_uid}: {e}")
+
+    await update.message.reply_text(
+        f"✅ <b>{fname}</b> {uname} (<code>{target_uid}</code>) ga PRO obuna muvaffaqiyatli berildi!\n\n"
+        f"Foydalanuvchiga barcha 50 ta bilet ochiq qilindi va shaxsiy xabar yuborildi.",
+        parse_mode="HTML"
+    )
 
 async def revoke_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         return
-    if not context.args or not context.args[0].isdigit():
-        await update.message.reply_text("Foydalanish: <code>/revoke [user_id]</code>", parse_mode="HTML")
+    reply_msg = update.message.reply_to_message if update.message else None
+    target_uid, udata = resolve_target_user(context.args, reply_msg)
+    if not target_uid:
+        await update.message.reply_text("Foydalanish: <code>/revoke [user_id yoki @username]</code>", parse_mode="HTML")
         return
-    target_uid = int(context.args[0])
     set_user_pro(target_uid, False)
-    await update.message.reply_text(f"❌ Foydalanuvchi <code>{target_uid}</code> dan PRO olib tashlandi.", parse_mode="HTML")
+    uname = f"@{udata.get('username')}" if udata.get("username") else ""
+    fname = udata.get("full_name") or "Foydalanuvchi"
+    await update.message.reply_text(f"❌ <b>{fname}</b> {uname} (<code>{target_uid}</code>) dan PRO obuna olib tashlandi.", parse_mode="HTML")
 
 async def users_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
@@ -927,7 +1005,7 @@ def main():
     app.add_handler(CommandHandler("random", random_ticket_handler))
     app.add_handler(CommandHandler("search", lambda u, c: search_handler(u, c, " ".join(c.args)) if c.args else u.message.reply_text("Qidiruv so'zini kiriting, masalan: <code>/search vagus</code>", parse_mode="HTML")))
     app.add_handler(CommandHandler("pro", pro_command))
-    app.add_handler(CommandHandler("grant", grant_command))
+    app.add_handler(CommandHandler(["grant", "grand"], grant_command))
     app.add_handler(CommandHandler("revoke", revoke_command))
     app.add_handler(CommandHandler("users", users_command))
     app.add_handler(CommandHandler("webapp", webapp_command))
