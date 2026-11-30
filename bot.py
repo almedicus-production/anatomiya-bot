@@ -14,6 +14,7 @@ import logging
 import threading
 import subprocess
 import urllib.request
+from datetime import datetime
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 from dotenv import load_dotenv
 
@@ -39,13 +40,19 @@ from telegram.ext import (
 
 load_dotenv()
 
-# --- CONFIGURATION ---
+# --- CONFIGURATION & CONSTANTS ---
 BOT_TOKEN = os.getenv("ANATOMY_BOT_TOKEN", os.getenv("TELEGRAM_BOT_TOKEN", "9174943118:AAGiWUngZpcGNGEyK9IVpSjBqkA08vPIBrU"))
+ADMIN_ID = int(os.getenv("ADMIN_ID", "8007230026"))
+FREE_TICKETS_LIMIT = 7
+PRO_PRICE = "9 000 so'm"
+CARD_NUMBER = "4916990333391214"
+
 HTTP_PORT = int(os.getenv("PORT", os.getenv("ANATOMY_HTTP_PORT", "8085")))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 EXAM_DIR = os.path.abspath(os.path.join(BASE_DIR, "..", "anatomy-exam"))
 CF_PATH = os.path.abspath(os.path.join(BASE_DIR, "..", "cloudflared.exe"))
 DATA_PATH = os.path.join(BASE_DIR, "bot_data.json")
+USERS_FILE = os.path.join(BASE_DIR, "users.json")
 
 # Global WebApp URL (Permanent GitHub Pages or Cloudflare Tunnel)
 WEBAPP_URL = os.getenv("ANATOMY_WEBAPP_URL", "https://almedicus-production.github.io/anatomiya/")
@@ -55,6 +62,54 @@ logging.basicConfig(
     level=logging.INFO
 )
 logger = logging.getLogger("AnatomyBot")
+
+# --- PRO USER DATABASE MANAGEMENT ---
+def load_users():
+    if os.path.exists(USERS_FILE):
+        try:
+            with open(USERS_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as e:
+            logger.error(f"Error reading users.json: {e}")
+    return {}
+
+def save_users(users_dict):
+    try:
+        with open(USERS_FILE, "w", encoding="utf-8") as f:
+            json.dump(users_dict, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        logger.error(f"Error saving users.json: {e}")
+
+def is_user_pro(user_id: int) -> bool:
+    if user_id == ADMIN_ID:
+        return True
+    users = load_users()
+    u = users.get(str(user_id))
+    return bool(u and u.get("is_pro"))
+
+def set_user_pro(user_id: int, status: bool = True, username: str = "", full_name: str = ""):
+    users = load_users()
+    uid_str = str(user_id)
+    if uid_str not in users:
+        users[uid_str] = {}
+    users[uid_str]["is_pro"] = status
+    if username:
+        users[uid_str]["username"] = username
+    if full_name:
+        users[uid_str]["full_name"] = full_name
+    users[uid_str]["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    save_users(users)
+
+# Ensure admin is always in users.json
+_initial_users = load_users()
+if str(ADMIN_ID) not in _initial_users:
+    _initial_users[str(ADMIN_ID)] = {
+        "is_pro": True,
+        "username": "xazra",
+        "full_name": "Muhammadali Xazratkulov (Admin)",
+        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    }
+    save_users(_initial_users)
 
 # --- LOAD ANATOMY TICKETS DATASET ---
 ANATOMY_DATA = {"tickets": []}
@@ -92,7 +147,7 @@ class QuietHandler(SimpleHTTPRequestHandler):
             self.wfile.write(b"OK")
 
     def log_message(self, format, *args):
-        pass  # Quiet logging
+        pass
 
 def start_local_web_server():
     try:
@@ -124,9 +179,6 @@ def set_telegram_menu_url(url):
         logger.warning(f"Could not auto-update Telegram Menu Button: {e}")
 
 def start_https_tunnel():
-    """
-    Launches Cloudflare Tunnel for Telegram MiniApp HTTPS URL.
-    """
     global WEBAPP_URL, tunnel_process
     while True:
         try:
@@ -160,11 +212,31 @@ def start_https_tunnel():
                 logger.warning("Cloudflare tunnel disconnected, restarting in 3s...")
                 time.sleep(3)
             else:
-                logger.error(f"cloudflared.exe not found at {CF_PATH}")
-                time.sleep(10)
+                time.sleep(60)
         except Exception as e:
             logger.error(f"Error in tunnel thread: {e}")
-            time.sleep(5)
+            time.sleep(10)
+
+# --- PRO MESSAGE TEXT & HELPER ---
+def get_pro_message_text():
+    return (
+        "⭐️ <b>Anatomiya Yordamchi — PRO Obuna</b>\n\n"
+        "Ushbu bot barcha tibbiyot talabalari imtihondan a'lo o'tishlariga ko'maklashish maqsadida mehr bilan yaratildi. "
+        "Ushbu kichik summa loyihani qo'llab-quvvatlashga, server xarajatlarini qoplashga va uni yanada rivojlantirishga qo'shgan samimiy hissangizdir! ❤️\n\n"
+        "✨ <b>PRO obuna imkoniyatlari:</b>\n"
+        " • 1-dan 50-gacha barcha 50 ta imtihon bileti (to'liq javoblar va rasmlar)\n"
+        " • 250 ta imtihon savolining batafsil tahlili\n"
+        " • A.G'. Ahmedov darsligidagi barcha HD sahifa va rasmlar\n"
+        " • Barcha biletlar bo'yicha imtihon trenajyori va cheksiz qidiruv\n\n"
+        "💰 <b>Bir martalik to'lov:</b> 9 000 so'm (butun imtihon mavsumi uchun)\n\n"
+        "💳 <b>Karta raqami:</b>\n"
+        "<code>4916990333391214</code>\n"
+        "<i>(Karta raqami ustiga bossangiz, avtomatik nusxalanadi)</i>\n\n"
+        "📸 <b>Qanday faollashtiriladi?</b>\n"
+        "1. Yuqoridagi kartaga <b>9 000 so'm</b> o'tkazing.\n"
+        "2. To'lov cheki (skrinshot)ni to'g'ridan-to'g'ri <b>ushbu botga rasm sifatida yuboring</b>.\n"
+        "3. Administrator chekni tasdiqlashi bilan barcha 50 ta bilet siz uchun bir zumda ochiladi! ✅"
+    )
 
 # --- KEYBOARDS ---
 def get_main_reply_keyboard():
@@ -173,8 +245,8 @@ def get_main_reply_keyboard():
         rows.append([KeyboardButton("📱 Anatomiya WebApp (Interaktiv)", web_app=WebAppInfo(url=WEBAPP_URL))])
     rows.extend([
         [KeyboardButton("🎲 Tasodifiy Bilet Olish (Imtihon)")],
-        [KeyboardButton("📋 50 ta Biletlar Ro'yxati"), KeyboardButton("🔍 Qidiruv (Termin/A'zo)")],
-        [KeyboardButton("ℹ️ Imtihon Yo'riqnomasi")]
+        [KeyboardButton("📋 Biletlar Ro'yxati"), KeyboardButton("🔍 Qidiruv (Termin/A'zo)")],
+        [KeyboardButton("⭐ PRO Obuna (9 000 so'm)"), KeyboardButton("ℹ️ Imtihon Yo'riqnomasi")]
     ])
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
@@ -243,6 +315,27 @@ def find_figure_path(fig_name):
 
 # --- HANDLERS ---
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    args = context.args or []
+    
+    # Save user into database
+    if user:
+        users = load_users()
+        uid_str = str(user.id)
+        if uid_str not in users:
+            users[uid_str] = {
+                "is_pro": (user.id == ADMIN_ID),
+                "username": user.username or "",
+                "full_name": user.full_name or "",
+                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            }
+            save_users(users)
+
+    # Check if user passed "pro" in start
+    if args and args[0].lower() == "pro":
+        await pro_command(update, context)
+        return
+
     text = (
         "👋 <b>Assalomu alaykum!</b> Anatomiyadan imtihonga tayyorlanish yordamchi botiga xush kelibsiz!\n\n"
         "Ushbu bot sizga anatomiya fanidan imtihonga tayyorgarlik ko‘rish, bilimlaringizni mustahkamlash va "
@@ -263,8 +356,11 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             InlineKeyboardButton("📱 Anatomiya WebApp-ni Ochish", web_app=WebAppInfo(url=WEBAPP_URL))
         ])
     inline_btns.append([
-        InlineKeyboardButton("🎲 Tasodifiy Bilet Olish", callback_data="btn_rand_ticket"),
-        InlineKeyboardButton("📋 50 ta Bilet", callback_data="btn_tickets_list")
+        InlineKeyboardButton("🎲 Tasodifiy Bilet", callback_data="btn_rand_ticket"),
+        InlineKeyboardButton("📋 Biletlar Ro'yxati", callback_data="btn_tickets_list")
+    ])
+    inline_btns.append([
+        InlineKeyboardButton("⭐ PRO Obuna (9 000 so'm)", callback_data="btn_buy_pro")
     ])
 
     await update.message.reply_text(
@@ -273,12 +369,40 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="HTML"
     )
     
-    # Also send the reply keyboard
     await update.message.reply_text(
-        "💡 <i>Quyidagi tezkor tugmalardan foydalanishingiz mumkin:</i>",
+        "💡 <i>Quyidagi qulay menyudan foydalanishingiz mumkin:</i>",
         reply_markup=get_main_reply_keyboard(),
         parse_mode="HTML"
     )
+
+async def pro_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    target_msg = update.effective_message or (update.callback_query and update.callback_query.message)
+    user_id = update.effective_user.id if update.effective_user else 0
+    
+    if is_user_pro(user_id):
+        text = (
+            "🌟 <b>Sizda PRO obuna faol!</b>\n\n"
+            "Barcha 50 ta imtihon bileti, to'liq javoblar, darslik rasmlari va qidiruv siz uchun 100% ochiq. "
+            "Imtihonga tayyorgarlikda omad tilaymiz! 🩺\n\n"
+            "Biletlarni ko'rish uchun /bilet yoki /webapp buyrug'idan foydalaning."
+        )
+        btns = [
+            [InlineKeyboardButton("📋 50 ta Biletlar Ro'yxati", callback_data="btn_tickets_list")],
+            [InlineKeyboardButton("🎲 Tasodifiy Bilet Olish", callback_data="btn_rand_ticket")]
+        ]
+        if WEBAPP_URL:
+            btns.insert(0, [InlineKeyboardButton("📱 Anatomiya WebApp", web_app=WebAppInfo(url=WEBAPP_URL))])
+        await target_msg.reply_text(text, reply_markup=InlineKeyboardMarkup(btns), parse_mode="HTML")
+    else:
+        btns = [
+            [InlineKeyboardButton("📋 1–7 Bepul Biletlar", callback_data="btn_tickets_list")],
+            [InlineKeyboardButton("🎲 Bepul Tasodifiy Bilet", callback_data="btn_rand_ticket")]
+        ]
+        await target_msg.reply_text(
+            get_pro_message_text(),
+            reply_markup=InlineKeyboardMarkup(btns),
+            parse_mode="HTML"
+        )
 
 async def webapp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if WEBAPP_URL:
@@ -297,10 +421,11 @@ async def webapp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def bilet_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     args = context.args
     target_msg = update.effective_message or (update.callback_query and update.callback_query.message)
+    user_id = update.effective_user.id if update.effective_user else 0
     
     if not args or not args[0].isdigit():
         await target_msg.reply_text(
-            "📌 Bilet raqamini kiriting. Masalan: <code>/bilet 1</code> yoki <code>/bilet 25</code>",
+            "📌 Bilet raqamini kiriting. Masalan: <code>/bilet 1</code> yoki <code>/bilet 7</code>",
             parse_mode="HTML"
         )
         return
@@ -310,6 +435,22 @@ async def bilet_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await target_msg.reply_text(f"❌ 1 dan {len(TICKETS)} gacha bilet raqamini tanlang.")
         return
         
+    # Check PRO status for tickets > 7
+    if num > FREE_TICKETS_LIMIT and not is_user_pro(user_id):
+        pro_btns = [
+            [InlineKeyboardButton("⭐ PRO Obuna Olish (9 000 so'm)", callback_data="btn_buy_pro")],
+            [InlineKeyboardButton("📖 1–7 Bepul Biletlar Ro'yxati", callback_data="btn_tickets_list")]
+        ]
+        await target_msg.reply_text(
+            f"🔒 <b>{num}-bilet PRO obunada mavjud!</b>\n\n"
+            f"1-dan 7-biletgacha barcha talabalar uchun bepul ochiq. "
+            f"8-dan 50-gacha bo'lgan biletlar, to'liq javoblar va rasmlarni ochish uchun PRO obunani faollashtiring.\n\n"
+            + get_pro_message_text(),
+            reply_markup=InlineKeyboardMarkup(pro_btns),
+            parse_mode="HTML"
+        )
+        return
+
     t_obj = TICKETS_BY_NUM.get(num)
     await target_msg.reply_text(
         format_ticket_message(t_obj),
@@ -319,46 +460,85 @@ async def bilet_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def random_ticket_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     target_msg = update.effective_message or (update.callback_query and update.callback_query.message)
+    user_id = update.effective_user.id if update.effective_user else 0
+    is_pro = is_user_pro(user_id)
+    
     if not TICKETS:
         await target_msg.reply_text("Biletlar bazasi yuklanmadi.")
         return
-    rand_t = random.choice(TICKETS)
+        
+    if is_pro:
+        rand_t = random.choice(TICKETS)
+    else:
+        # Select among free tickets 1-7
+        free_pool = [t for t in TICKETS if t["ticket"] <= FREE_TICKETS_LIMIT]
+        rand_t = random.choice(free_pool)
+        
     await target_msg.reply_text(
         format_ticket_message(rand_t),
         reply_markup=get_ticket_inline_keyboard(rand_t["ticket"]),
         parse_mode="HTML"
     )
+    
+    if not is_pro:
+        await target_msg.reply_text(
+            "💡 <i>Eslatma: Siz bepul talqindasiz (1–7-biletlar). Barcha 50 ta bilet bo'yicha to'liq imtihon topshirish uchun /pro buyrug'ini bosing.</i>",
+            parse_mode="HTML"
+        )
 
 async def list_tickets_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     target_msg = update.effective_message or (update.callback_query and update.callback_query.message)
+    user_id = update.effective_user.id if update.effective_user else 0
+    is_pro = is_user_pro(user_id)
     
-    # 50 tickets button grid (5x10)
     buttons = []
+    if not is_pro:
+        buttons.append([InlineKeyboardButton("⭐ Barcha 50 ta Biletni Ochish (PRO Obuna)", callback_data="btn_buy_pro")])
+    
     row = []
     for i in range(1, 51):
-        row.append(InlineKeyboardButton(f"{i}", callback_data=f"show_ticket_{i}"))
+        if is_pro or i <= FREE_TICKETS_LIMIT:
+            btn_text = f"{i}"
+        else:
+            btn_text = f"🔒 {i}"
+        row.append(InlineKeyboardButton(btn_text, callback_data=f"show_ticket_{i}"))
         if len(row) == 5:
             buttons.append(row)
             row = []
     if row:
         buttons.append(row)
         
+    if is_pro:
+        msg_text = (
+            "📋 <b>1 dan 50 gacha bo'lgan barcha imtihon biletlari:</b>\n"
+            "🌟 <i>Sizda PRO obuna faol — barcha biletlar to'liq ochiq!</i>\n\n"
+            "O'zingizga kerakli bilet raqamini bosing:"
+        )
+    else:
+        msg_text = (
+            "📋 <b>Imtihon Biletlari Ro'yxati:</b>\n\n"
+            f"✅ <b>1–{FREE_TICKETS_LIMIT}-biletlar:</b> Barcha uchun BEPUL ochiq\n"
+            f"🔒 <b>{FREE_TICKETS_LIMIT+1}–50-biletlar:</b> PRO obuna talab qilinadi\n\n"
+            "<i>Kerakli bilet raqamini bosing:</i>"
+        )
+        
     await target_msg.reply_text(
-        "📋 <b>1 dan 50 gacha bo'lgan barcha imtihon biletlari:</b>\n\n"
-        "O'zingizga kerakli bilet raqamini bosing:",
+        msg_text,
         reply_markup=InlineKeyboardMarkup(buttons),
         parse_mode="HTML"
     )
 
 async def search_handler(update: Update, context: ContextTypes.DEFAULT_TYPE, query_text: str):
     q = query_text.strip().lower()
+    user_id = update.effective_user.id if update.effective_user else 0
+    is_pro = is_user_pro(user_id)
     matches = []
     
     for t in TICKETS:
         for q_obj in t["questions"]:
             if q in q_obj["question"].lower() or q in q_obj["answer"].lower():
                 matches.append((t["ticket"], q_obj))
-                if len(matches) >= 5: # Limit top 5
+                if len(matches) >= 5:
                     break
         if len(matches) >= 5:
             break
@@ -371,19 +551,32 @@ async def search_handler(update: Update, context: ContextTypes.DEFAULT_TYPE, que
         return
         
     for t_num, q_obj in matches:
-        fig_name = q_obj.get("figure", "")
-        search_btns = []
-        if fig_name:
-            search_btns.append([InlineKeyboardButton("🖼️ Darslikdagi sahifa / Rasmni ko'rish (HD)", callback_data=f"fig_{t_num}_{q_obj['q_num']}")])
-        search_btns.append([InlineKeyboardButton(f"🎟️ To'liq {t_num}-biletni ko'rish", callback_data=f"show_ticket_{t_num}")])
+        if t_num > FREE_TICKETS_LIMIT and not is_pro:
+            # Locked question preview
+            btn_lock = [
+                [InlineKeyboardButton("⭐ Javobni Ko'rish Uchun PRO Olish", callback_data="btn_buy_pro")]
+            ]
+            await update.message.reply_text(
+                f"🏛️ <b>{t_num}-bilet, {q_obj['q_num']}-savol:</b>\n"
+                f"<b>{q_obj['question']}</b>\n\n"
+                f"🔒 <i>Ushbu savol to'liq javobi va darslik rasmi {t_num}-biletda bo'lib, PRO obuna orqali ochiladi.</i>",
+                reply_markup=InlineKeyboardMarkup(btn_lock),
+                parse_mode="HTML"
+            )
+        else:
+            fig_name = q_obj.get("figure", "")
+            search_btns = []
+            if fig_name:
+                search_btns.append([InlineKeyboardButton("🖼️ Darslikdagi sahifa / Rasmni ko'rish (HD)", callback_data=f"fig_{t_num}_{q_obj['q_num']}")])
+            search_btns.append([InlineKeyboardButton(f"🎟️ To'liq {t_num}-biletni ko'rish", callback_data=f"show_ticket_{t_num}")])
 
-        await update.message.reply_text(
-            f"🏛️ <b>{t_num}-bilet, {q_obj['q_num']}-savol:</b>\n"
-            f"<b>{q_obj['question']}</b>\n\n"
-            f"{q_obj['answer']}",
-            reply_markup=InlineKeyboardMarkup(search_btns),
-            parse_mode="HTML"
-        )
+            await update.message.reply_text(
+                f"🏛️ <b>{t_num}-bilet, {q_obj['q_num']}-savol:</b>\n"
+                f"<b>{q_obj['question']}</b>\n\n"
+                f"{q_obj['answer']}",
+                reply_markup=InlineKeyboardMarkup(search_btns),
+                parse_mode="HTML"
+            )
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (
@@ -398,32 +591,197 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "  5. 🧠 Nevrologiya (Bosh miya, 12 juft kranial nervlar, sezgi a'zolari)\n\n"
         "📖 <b>Buyruqlar:</b>\n"
         "/start — Botni ishga tushirish\n"
-        "/bilet <i>[1-50]</i> — Istalgan biletni ochish (masalan: <code>/bilet 7</code>)\n"
-        "/random — Tasodifiy imtihon bileti olish\n"
+        "/bilet <i>[1-50]</i> — Biletni ochish (masalan: <code>/bilet 1</code>)\n"
+        "/random — Tasodifiy imtihon bileti\n"
         "/search <i>[termin]</i> — Qidiruv (masalan: <code>/search vagus</code>)\n"
+        "/pro — PRO obuna ma'lumotlari va faollashtirish\n"
         "/webapp — Telegram MiniApp-ni ochish\n"
-        "/help — Ushbu yo'riqnoma\n\n"
-        "💡 <i>O'qituvchiga javob berayotganda lotincha terminlarni aniq aytish va topografiyasini ko'rsatish eng yuqori baho garovidir!</i>"
+        "/help — Ushbu yo'riqnoma"
     )
     await update.message.reply_text(text, parse_mode="HTML")
+
+# --- RECEIPT PHOTO HANDLER ---
+async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not user:
+        return
+        
+    photo_file = update.message.photo[-1]
+    file_id = photo_file.file_id
+    
+    uid = user.id
+    uname = f"@{user.username}" if user.username else "mavjud emas"
+    full_name = user.full_name or "Noma'lum"
+    
+    # 1. Reply to user
+    await update.message.reply_text(
+        "✅ <b>To'lov chekingiz qabul qilindi!</b>\n\n"
+        "To'lov administrator tomonidan tekshirilmoqda. Tekshiruv muvaffaqiyatli o'tgach (odatda 5–15 daqiqa), "
+        "barcha 50 ta bilet siz uchun avtomatik ochiladi va sizga xabar yuboriladi. Rahmat! 🩺",
+        parse_mode="HTML"
+    )
+    
+    # 2. Forward to Admin
+    admin_caption = (
+        "💳 <b>YANGI TO'LOV CHEKI KELDI!</b>\n\n"
+        f"👤 <b>Talaba:</b> {full_name}\n"
+        f"🔗 <b>Username:</b> {uname}\n"
+        f"🆔 <b>Telegram ID:</b> <code>{uid}</code>\n"
+        f"💰 <b>Ta'rif:</b> Anatomiya PRO (9 000 so'm)\n"
+        f"⏰ <b>Vaqt:</b> {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
+        "To'lovni tasdiqlaysizmi?"
+    )
+    
+    admin_keyboard = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("✅ Tasdiqlash (PRO berish)", callback_data=f"adm_ok_{uid}"),
+            InlineKeyboardButton("❌ Rad etish", callback_data=f"adm_no_{uid}")
+        ]
+    ])
+    
+    try:
+        await context.bot.send_photo(
+            chat_id=ADMIN_ID,
+            photo=file_id,
+            caption=admin_caption,
+            reply_markup=admin_keyboard,
+            parse_mode="HTML"
+        )
+    except Exception as e:
+        logger.error(f"Failed to forward payment photo to Admin ({ADMIN_ID}): {e}")
+
+# --- ADMIN MANAGEMENT COMMANDS ---
+async def grant_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    if not context.args or not context.args[0].isdigit():
+        await update.message.reply_text("Foydalanish: <code>/grant [user_id]</code>", parse_mode="HTML")
+        return
+    target_uid = int(context.args[0])
+    set_user_pro(target_uid, True)
+    await update.message.reply_text(f"✅ Foydalanuvchi <code>{target_uid}</code> ga PRO obuna berildi!", parse_mode="HTML")
+    try:
+        await context.bot.send_message(
+            chat_id=target_uid,
+            text="🎉 <b>Tabriklaymiz! Sizga administrator tomonidan PRO obuna berildi!</b>\n\nBarcha 50 ta bilet ochiq.",
+            parse_mode="HTML"
+        )
+    except Exception:
+        pass
+
+async def revoke_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    if not context.args or not context.args[0].isdigit():
+        await update.message.reply_text("Foydalanish: <code>/revoke [user_id]</code>", parse_mode="HTML")
+        return
+    target_uid = int(context.args[0])
+    set_user_pro(target_uid, False)
+    await update.message.reply_text(f"❌ Foydalanuvchi <code>{target_uid}</code> dan PRO olib tashlandi.", parse_mode="HTML")
+
+async def users_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    users = load_users()
+    pro_users = [k for k, v in users.items() if v.get("is_pro")]
+    msg = (
+        f"📊 <b>Bot Statistikasi:</b>\n\n"
+        f"👥 Jami foydalanuvchilar: <b>{len(users)} ta</b>\n"
+        f"⭐ PRO foydalanuvchilar: <b>{len(pro_users)} ta</b>\n\n"
+        f"<i>Oxirgi PRO foydalanuvchilar:</i>\n"
+    )
+    for uid in pro_users[-10:]:
+        u = users.get(uid, {})
+        msg += f"• <code>{uid}</code> — {u.get('full_name', '')} (@{u.get('username', '')})\n"
+    await update.message.reply_text(msg, parse_mode="HTML")
 
 # --- CALLBACK QUERY HANDLER ---
 async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
     data = query.data
+    user_id = query.from_user.id
     
-    if data == "btn_rand_ticket":
-        rand_t = random.choice(TICKETS)
-        await query.message.reply_text(
-            format_ticket_message(rand_t),
-            reply_markup=get_ticket_inline_keyboard(rand_t["ticket"]),
-            parse_mode="HTML"
-        )
+    if data == "btn_buy_pro":
+        await pro_command(update, context)
+    elif data == "btn_rand_ticket":
+        await random_ticket_handler(update, context)
     elif data == "btn_tickets_list":
         await list_tickets_handler(update, context)
+    elif data.startswith("adm_ok_"):
+        if user_id != ADMIN_ID:
+            await query.answer("Siz administrator emassiz!", show_alert=True)
+            return
+        target_uid = int(data.replace("adm_ok_", ""))
+        set_user_pro(target_uid, True)
+        
+        orig_caption = query.message.caption or ""
+        await query.edit_message_caption(
+            caption=orig_caption + f"\n\n✅ <b>TASDIQLANDI! PRO faollashtirildi ({datetime.now().strftime('%H:%M')}).</b>",
+            parse_mode="HTML"
+        )
+        
+        try:
+            student_btns = [
+                [InlineKeyboardButton("📋 50 ta Biletlar Ro'yxati", callback_data="btn_tickets_list")],
+                [InlineKeyboardButton("🎲 Tasodifiy Bilet", callback_data="btn_rand_ticket")]
+            ]
+            if WEBAPP_URL:
+                student_btns.insert(0, [InlineKeyboardButton("📱 Anatomiya WebApp-ni Ochish", web_app=WebAppInfo(url=WEBAPP_URL))])
+                
+            await context.bot.send_message(
+                chat_id=target_uid,
+                text=(
+                    "🎉 <b>TABRIKLAYMIZ! PRO OBUNANGIZ FAOLLASHTIRILDI!</b>\n\n"
+                    "Endi siz uchun barcha 50 ta imtihon bileti, to'liq javoblar va A.G'. Ahmedov darsligi rasmlari to'liq ochiq!\n\n"
+                    "Imtihondan a'lo baho olishingizga tilakdoshmiz! 🌟"
+                ),
+                reply_markup=InlineKeyboardMarkup(student_btns),
+                parse_mode="HTML"
+            )
+        except Exception as e:
+            logger.error(f"Failed to notify student {target_uid}: {e}")
+            
+    elif data.startswith("adm_no_"):
+        if user_id != ADMIN_ID:
+            await query.answer("Siz administrator emassiz!", show_alert=True)
+            return
+        target_uid = int(data.replace("adm_no_", ""))
+        orig_caption = query.message.caption or ""
+        await query.edit_message_caption(
+            caption=orig_caption + f"\n\n❌ <b>RAD ETILDI ({datetime.now().strftime('%H:%M')}).</b>",
+            parse_mode="HTML"
+        )
+        try:
+            await context.bot.send_message(
+                chat_id=target_uid,
+                text=(
+                    "❌ <b>To'lov tasdiqlanmadi.</b>\n\n"
+                    "Yuborilgan chek tasdiqlanmadi yoki to'lov summasi to'liq tushmadi. "
+                    "Agar qandaydir savolingiz yoki tushunmovchilik bo'lsa, adminga murojaat qiling: @xazra"
+                ),
+                parse_mode="HTML"
+            )
+        except Exception as e:
+            logger.error(f"Failed to notify student {target_uid}: {e}")
+
     elif data.startswith("show_ticket_"):
         t_num = int(data.replace("show_ticket_", ""))
+        if t_num > FREE_TICKETS_LIMIT and not is_user_pro(user_id):
+            pro_btns = [
+                [InlineKeyboardButton("⭐ PRO Obuna Olish (9 000 so'm)", callback_data="btn_buy_pro")],
+                [InlineKeyboardButton("📖 1–7 Bepul Biletlar Ro'yxati", callback_data="btn_tickets_list")]
+            ]
+            await query.message.reply_text(
+                f"🔒 <b>{t_num}-bilet PRO obunada mavjud!</b>\n\n"
+                f"1-dan 7-biletgacha barcha talabalar uchun bepul ochiq. "
+                f"8-dan 50-gacha bo'lgan biletlar, to'liq javoblar va rasmlarni ochish uchun PRO obunani faollashtiring.\n\n"
+                + get_pro_message_text(),
+                reply_markup=InlineKeyboardMarkup(pro_btns),
+                parse_mode="HTML"
+            )
+            return
+
         t_obj = TICKETS_BY_NUM.get(t_num)
         if t_obj:
             await query.message.reply_text(
@@ -435,6 +793,15 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parts = data.split("_")
         t_num = int(parts[1])
         q_idx = int(parts[2]) - 1
+        
+        if t_num > FREE_TICKETS_LIMIT and not is_user_pro(user_id):
+            await query.message.reply_text(
+                f"🔒 <b>Ushbu savol javobi PRO obunachilar uchun ochiq!</b>\n\n" + get_pro_message_text(),
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⭐ PRO Obuna Olish", callback_data="btn_buy_pro")]]),
+                parse_mode="HTML"
+            )
+            return
+
         t_obj = TICKETS_BY_NUM.get(t_num)
         if t_obj and 0 <= q_idx < len(t_obj["questions"]):
             q_data = t_obj["questions"][q_idx]
@@ -457,6 +824,15 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parts = data.split("_")
         t_num = int(parts[1])
         q_idx = int(parts[2]) - 1
+        
+        if t_num > FREE_TICKETS_LIMIT and not is_user_pro(user_id):
+            await query.message.reply_text(
+                f"🔒 <b>Darslik rasmlari PRO obunachilar uchun ochiq!</b>\n\n" + get_pro_message_text(),
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⭐ PRO Obuna Olish", callback_data="btn_buy_pro")]]),
+                parse_mode="HTML"
+            )
+            return
+
         t_obj = TICKETS_BY_NUM.get(t_num)
         if t_obj and 0 <= q_idx < len(t_obj["questions"]):
             q_data = t_obj["questions"][q_idx]
@@ -490,13 +866,16 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # --- CHAT MESSAGE ROUTER ---
 async def chat_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (update.message.text or "").strip()
+    user_id = update.effective_user.id if update.effective_user else 0
     if not text:
         return
         
     if text == "🎲 Tasodifiy Bilet Olish (Imtihon)":
         await random_ticket_handler(update, context)
-    elif text == "📋 50 ta Biletlar Ro'yxati":
+    elif text in ["📋 Biletlar Ro'yxati", "📋 50 ta Biletlar Ro'yxati"]:
         await list_tickets_handler(update, context)
+    elif text in ["⭐ PRO Obuna (9 000 so'm)", "⭐ PRO Obuna"]:
+        await pro_command(update, context)
     elif text == "🔍 Qidiruv (Termin/A'zo)":
         await update.message.reply_text(
             "🔍 Qidirmoqchi bo'lgan suyak, a'zo yoki termin nomini yozing (masalan: <code>peshona</code>, <code>yurak</code>, <code>chakka</code>, <code>vagus</code>):",
@@ -507,6 +886,19 @@ async def chat_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
     elif text.isdigit():
         num = int(text)
         if 1 <= num <= 50:
+            if num > FREE_TICKETS_LIMIT and not is_user_pro(user_id):
+                pro_btns = [
+                    [InlineKeyboardButton("⭐ PRO Obuna Olish (9 000 so'm)", callback_data="btn_buy_pro")],
+                    [InlineKeyboardButton("📖 1–7 Bepul Biletlar Ro'yxati", callback_data="btn_tickets_list")]
+                ]
+                await update.message.reply_text(
+                    f"🔒 <b>{num}-bilet PRO obunada mavjud!</b>\n\n"
+                    f"1-dan 7-biletgacha bepul ochiq. 8-dan 50-gacha bo'lgan biletlar, to'liq javoblar va rasmlarni ochish uchun PRO obunani faollashtiring.\n\n"
+                    + get_pro_message_text(),
+                    reply_markup=InlineKeyboardMarkup(pro_btns),
+                    parse_mode="HTML"
+                )
+                return
             t_obj = TICKETS_BY_NUM.get(num)
             if t_obj:
                 await update.message.reply_text(
@@ -516,17 +908,17 @@ async def chat_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
                 )
                 return
     else:
-        # Search in database
+        # Search in dataset
         await search_handler(update, context, text)
 
 def main():
     logger.info("Initializing Anatomiya Yordamchi Bot & MiniApp...")
     
-    # 1. Start HTTP Server for MiniApp
+    # 1. Start HTTP Server for MiniApp & Health Check
     t_http = threading.Thread(target=start_local_web_server, daemon=True)
     t_http.start()
     
-    # 2. Start Cloudflare HTTPS Tunnel
+    # 2. Start Cloudflare HTTPS Tunnel (if cloudflared exists locally)
     t_tunnel = threading.Thread(target=start_https_tunnel, daemon=True)
     t_tunnel.start()
 
@@ -537,10 +929,15 @@ def main():
     app.add_handler(CommandHandler("bilet", bilet_command))
     app.add_handler(CommandHandler("random", random_ticket_handler))
     app.add_handler(CommandHandler("search", lambda u, c: search_handler(u, c, " ".join(c.args)) if c.args else u.message.reply_text("Qidiruv so'zini kiriting, masalan: <code>/search vagus</code>", parse_mode="HTML")))
+    app.add_handler(CommandHandler("pro", pro_command))
+    app.add_handler(CommandHandler("grant", grant_command))
+    app.add_handler(CommandHandler("revoke", revoke_command))
+    app.add_handler(CommandHandler("users", users_command))
     app.add_handler(CommandHandler("webapp", webapp_command))
     app.add_handler(CommandHandler("help", help_command))
     
     app.add_handler(CallbackQueryHandler(callback_handler))
+    app.add_handler(MessageHandler(filters.PHOTO, photo_handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, chat_message_handler))
     
     logger.info("Bot application built! Polling starting...")
