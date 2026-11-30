@@ -157,10 +157,10 @@ def start_local_web_server():
     except Exception as e:
         logger.warning(f"Could not start web/health server on port {HTTP_PORT}: {e}")
 
-# --- AUTOMATIC HTTPS TUNNEL MANAGER (CLOUDFLARE TUNNEL) ---
-tunnel_process = None
-
-def set_telegram_menu_url(url):
+# --- PERMANENT TELEGRAM MENU BUTTON MANAGER ---
+def set_telegram_menu_url(url=None):
+    if not url:
+        url = WEBAPP_URL
     try:
         req = urllib.request.Request(
             f"https://api.telegram.org/bot{BOT_TOKEN}/setChatMenuButton",
@@ -174,48 +174,9 @@ def set_telegram_menu_url(url):
             headers={"Content-Type": "application/json"}
         )
         with urllib.request.urlopen(req, timeout=10) as res:
-            logger.info(f"Telegram Menu Button updated to: {url} (Result: {res.read().decode()})")
+            logger.info(f"Telegram Menu Button permanently set to: {url} (Result: {res.read().decode()})")
     except Exception as e:
         logger.warning(f"Could not auto-update Telegram Menu Button: {e}")
-
-def start_https_tunnel():
-    global WEBAPP_URL, tunnel_process
-    while True:
-        try:
-            if os.path.exists(CF_PATH):
-                logger.info(f"Launching Cloudflare Tunnel ({CF_PATH}) for port {HTTP_PORT}...")
-                tunnel_process = subprocess.Popen(
-                    [
-                        CF_PATH,
-                        "tunnel",
-                        "--url", f"http://127.0.0.1:{HTTP_PORT}",
-                        "--no-autoupdate"
-                    ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    bufsize=1
-                )
-                captured = False
-                for line in tunnel_process.stdout:
-                    if not line:
-                        continue
-                    if not captured:
-                        m = re.search(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", line)
-                        if m:
-                            base_url = m.group(0).strip()
-                            WEBAPP_URL = f"{base_url}/index.html"
-                            logger.info(f"✅ HTTPS Mini App URL established: {WEBAPP_URL}")
-                            captured = True
-                            set_telegram_menu_url(WEBAPP_URL)
-                tunnel_process.wait()
-                logger.warning("Cloudflare tunnel disconnected, restarting in 3s...")
-                time.sleep(3)
-            else:
-                time.sleep(60)
-        except Exception as e:
-            logger.error(f"Error in tunnel thread: {e}")
-            time.sleep(10)
 
 # --- PRO MESSAGE TEXT & HELPER ---
 def get_pro_message_text():
@@ -946,9 +907,8 @@ def main():
     t_http = threading.Thread(target=start_local_web_server, daemon=True)
     t_http.start()
     
-    # 2. Start Cloudflare HTTPS Tunnel (if cloudflared exists locally)
-    t_tunnel = threading.Thread(target=start_https_tunnel, daemon=True)
-    t_tunnel.start()
+    # 2. Set permanent WebApp Telegram Menu Button
+    threading.Thread(target=set_telegram_menu_url, daemon=True).start()
 
     # 3. Build Telegram Bot Application
     app = ApplicationBuilder().token(BOT_TOKEN).build()
