@@ -664,15 +664,23 @@ async def users_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     users = load_users()
     pro_users = [k for k, v in users.items() if v.get("is_pro")]
+    free_users = [k for k, v in users.items() if not v.get("is_pro")]
+    
     msg = (
-        f"📊 <b>Bot Statistikasi:</b>\n\n"
-        f"👥 Jami foydalanuvchilar: <b>{len(users)} ta</b>\n"
-        f"⭐ PRO foydalanuvchilar: <b>{len(pro_users)} ta</b>\n\n"
-        f"<i>Oxirgi PRO foydalanuvchilar:</i>\n"
+        f"📊 <b>Bot Foydalanuvchilari Ro'yxati:</b>\n\n"
+        f"👥 <b>Jami foydalanuvchilar:</b> {len(users)} ta\n"
+        f"🌟 <b>PRO obunachilar:</b> {len(pro_users)} ta\n"
+        f"🆓 <b>Bepul foydalanuvchilar:</b> {len(free_users)} ta\n\n"
+        f"<b>📋 Barcha foydalanuvchilar:</b>\n\n"
     )
-    for uid in pro_users[-10:]:
-        u = users.get(uid, {})
-        msg += f"• <code>{uid}</code> — {u.get('full_name', '')} (@{u.get('username', '')})\n"
+    for idx, (uid, u) in enumerate(users.items(), 1):
+        status_badge = "🌟 PRO" if u.get("is_pro") else "🆓 Bepul"
+        uname = f"@{u.get('username')}" if u.get("username") else "usernamesiz"
+        joined = u.get("created_at") or u.get("updated_at") or "—"
+        msg += f"{idx}. <b>{u.get('full_name', 'Noma\'lum')}</b> ({uname})\n"
+        msg += f"   • ID: <code>{uid}</code> | {status_badge}\n"
+        msg += f"   • Vaqti: {joined}\n\n"
+        
     await update.message.reply_text(msg, parse_mode="HTML")
 
 # --- CALLBACK QUERY HANDLER ---
