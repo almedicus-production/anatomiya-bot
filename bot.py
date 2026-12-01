@@ -7,9 +7,11 @@ Token: 9174943118:AAGiWUngZpcGNGEyK9IVpSjBqkA08vPIBrU
 import os
 import sys
 import re
+import html
 import json
 import time
 import random
+import asyncio
 import logging
 import threading
 import subprocess
@@ -18,6 +20,7 @@ import urllib.parse
 from datetime import datetime
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from dotenv import load_dotenv
+from telegram.error import BadRequest
 
 from telegram import (
     Update,
@@ -65,22 +68,35 @@ logging.basicConfig(
 )
 logger = logging.getLogger("AnatomyBot")
 
-# --- PRO USER DATABASE MANAGEMENT ---
+# --- PRO USER DATABASE MANAGEMENT (IN-MEMORY CACHE + JSON SYNC) ---
+_USERS_LOCK = threading.Lock()
+_USERS_CACHE = None
+FIG_FILE_IDS = {}
+
 def load_users():
-    if os.path.exists(USERS_FILE):
-        try:
-            with open(USERS_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as e:
-            logger.error(f"Error reading users.json: {e}")
-    return {}
+    global _USERS_CACHE
+    with _USERS_LOCK:
+        if _USERS_CACHE is not None:
+            return _USERS_CACHE
+        if os.path.exists(USERS_FILE):
+            try:
+                with open(USERS_FILE, "r", encoding="utf-8") as f:
+                    _USERS_CACHE = json.load(f)
+                    return _USERS_CACHE
+            except Exception as e:
+                logger.error(f"Error reading users.json: {e}")
+        _USERS_CACHE = {}
+        return _USERS_CACHE
 
 def save_users(users_dict):
-    try:
-        with open(USERS_FILE, "w", encoding="utf-8") as f:
-            json.dump(users_dict, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        logger.error(f"Error saving users.json: {e}")
+    global _USERS_CACHE
+    with _USERS_LOCK:
+        _USERS_CACHE = users_dict
+        try:
+            with open(USERS_FILE, "w", encoding="utf-8") as f:
+                json.dump(users_dict, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            logger.error(f"Error saving users.json: {e}")
 
 def is_user_pro(user_id: int) -> bool:
     if user_id == ADMIN_ID:
@@ -382,6 +398,136 @@ def get_ticket_inline_keyboard(ticket_num: int, user_id: int = 0):
     return InlineKeyboardMarkup(buttons)
 
 # --- FORMATTING HELPERS ---
+def format_answer_for_telegram(raw_text: str) -> str:
+    """Convert WebApp HTML (div/span cards, latin-term spans) into valid Telegram HTML."""
+    if not raw_text:
+        return ""
+    s = raw_text
+
+    # Convert WebApp legend chips cleanly into bullet lines
+    s = re.sub(r'<div class="legend-chip">\s*', '• ', s)
+    s = re.sub(r'<span class="legend-num">(.*?)</span>', r'<b>\1.</b>', s, flags=re.DOTALL)
+    s = re.sub(r'<span class="latin-term">(.*?)</span>', r'<i>\1</i>', s, flags=re.DOTALL)
+    s = re.sub(r'<span class="legend-trans">(.*?)</span>', r'\1', s, flags=re.DOTALL)
+
+    # Convert <strong> -> <b>, <em> -> <i>
+    s = re.sub(r'<\s*strong\s*>', '<b>', s, flags=re.IGNORECASE)
+    s = re.sub(r'<\s*/\s*strong\s*>', '</b>', s, flags=re.IGNORECASE)
+    s = re.sub(r'<\s*em\s*>', '<i>', s, flags=re.IGNORECASE)
+    s = re.sub(r'<\s*/\s*em\s*>', '</i>', s, flags=re.IGNORECASE)
+
+    # Strip unsupported wrapper tags cleanly
+    s = re.sub(r'<br\s*/?>', '\n', s, flags=re.IGNORECASE)
+    s = re.sub(r'</?\s*(?:div|span|p|ul|ol|li|h[1-6])(?:\s+[^>]*)?>', '', s, flags=re.IGNORECASE)
+
+    # Clean whitespace left by div/span indentation
+    lines = [line.strip() for line in s.splitlines()]
+    s = '\n'.join(lines)
+    s = re.sub(r'\n{3,}', '\n\n', s).strip()
+
+    # Tokenize: keep ONLY valid simple Telegram HTML tags, escape everything else
+    allowed_re = re.compile(r'<(/?)(b|i|u|s|code|pre|blockquote)>', re.IGNORECASE)
+    out = []
+    stack = []
+    pos = 0
+    for m in allowed_re.finditer(s):
+        if m.start() > pos:
+            out.append(html.escape(s[pos:m.start()], quote=False))
+        is_close = bool(m.group(1))
+        tag = m.group(2).lower()
+        if not is_close:
+            if tag not in stack:
+                stack.append(tag)
+                out.append(f'<{tag}>')
+        else:
+            if tag in stack:
+                while stack:
+                    top = stack.pop()
+                    out.append(f'</{top}>')
+                    if top == tag:
+                        break
+        pos = m.end()
+
+    if pos < len(s):
+        out.append(html.escape(s[pos:], quote=False))
+
+    while stack:
+        top = stack.pop()
+        out.append(f'</{top}>')
+
+    return ''.join(out)
+
+def split_telegram_html(text: str, max_len: int = 3800) -> list[str]:
+    """Split valid Telegram HTML text into <= max_len chunks with balanced tags."""
+    if len(text) <= max_len:
+        return [text]
+
+    chunks = []
+    remaining = text
+    tag_re = re.compile(r'<(/?)(b|i|u|s|code|pre|blockquote)>', re.IGNORECASE)
+
+    while len(remaining) > max_len:
+        cut = remaining.rfind('\n\n', 0, max_len)
+        if cut < max_len // 2:
+            cut = remaining.rfind('\n', 0, max_len)
+        if cut < max_len // 2:
+            cut = remaining.rfind(' ', 0, max_len)
+        if cut <= 0:
+            cut = max_len
+
+        # Do not slice in the middle of an HTML tag or entity
+        last_lt = remaining.rfind('<', 0, cut)
+        last_gt = remaining.rfind('>', 0, cut)
+        if last_lt > last_gt:
+            cut = last_lt
+        last_amp = remaining.rfind('&', 0, cut)
+        last_semi = remaining.rfind(';', 0, cut)
+        if last_amp > last_semi and (cut - last_amp) < 10:
+            cut = last_amp
+
+        part = remaining[:cut].rstrip()
+        remaining = remaining[cut:].lstrip('\n')
+
+        # Track open tags in part
+        stack = []
+        for m in tag_re.finditer(part):
+            is_close = bool(m.group(1))
+            tag = m.group(2).lower()
+            if not is_close:
+                stack.append(tag)
+            elif tag in stack:
+                for idx in range(len(stack) - 1, -1, -1):
+                    if stack[idx] == tag:
+                        stack.pop(idx)
+                        break
+
+        if stack:
+            closing = ''.join(f'</{t}>' for t in reversed(stack))
+            reopen = ''.join(f'<{t}>' for t in stack)
+            part = part + closing
+            remaining = reopen + remaining
+
+        if part.strip():
+            chunks.append(part)
+
+    if remaining.strip():
+        chunks.append(remaining.strip())
+    return chunks
+
+async def send_html_safe(target_msg, text: str, reply_markup=None):
+    """Send long HTML text safely across chunks, falling back to plain text if Telegram rejects HTML."""
+    chunks = split_telegram_html(text, max_len=3800)
+    for idx, chunk in enumerate(chunks):
+        markup = reply_markup if idx == len(chunks) - 1 else None
+        try:
+            await target_msg.reply_text(chunk, parse_mode="HTML", reply_markup=markup)
+        except BadRequest as e:
+            logger.warning(f"Telegram HTML BadRequest ({e}), falling back to plain text")
+            plain = html.unescape(re.sub(r'<[^>]+>', '', chunk))
+            for i in range(0, len(plain), 4000):
+                p_markup = markup if i + 4000 >= len(plain) else None
+                await target_msg.reply_text(plain[i:i+4000], reply_markup=p_markup)
+
 def format_ticket_message(t_obj):
     t_num = t_obj["ticket"]
     text = [
@@ -393,7 +539,8 @@ def format_ticket_message(t_obj):
     
     for idx, q in enumerate(t_obj["questions"]):
         cat_title = cats[idx] if idx < len(cats) else f"{idx+1}-savol"
-        text.append(f"<b>{idx+1}. {cat_title}:</b>\n👉 {q['question']}\n")
+        q_safe = html.escape(q['question'], quote=False)
+        text.append(f"<b>{idx+1}. {cat_title}:</b>\n👉 {q_safe}\n")
         
     text.append("👇 <i>Istalgan savolning to'liq javobi, lotincha terminlari va rasmini ko'rish uchun quyidagi tugmalarni bosing:</i>")
     return "\n".join(text)
@@ -491,7 +638,7 @@ async def pro_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             [InlineKeyboardButton("🎲 Tasodifiy Bilet Olish", callback_data="btn_rand_ticket")]
         ]
         if WEBAPP_URL:
-            btns.insert(0, [InlineKeyboardButton("📱 Anatomiya WebApp", web_app=WebAppInfo(url=WEBAPP_URL))])
+            btns.insert(0, [InlineKeyboardButton("📱 Anatomiya WebApp", web_app=WebAppInfo(url=get_webapp_url(user_id)))])
         await target_msg.reply_text(text, reply_markup=InlineKeyboardMarkup(btns), parse_mode="HTML")
     else:
         btns = [
@@ -505,9 +652,10 @@ async def pro_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 async def webapp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id if update.effective_user else 0
     if WEBAPP_URL:
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("📱 Anatomiya WebApp-ni Ochish", web_app=WebAppInfo(url=WEBAPP_URL))]
+            [InlineKeyboardButton("📱 Anatomiya WebApp-ni Ochish", web_app=WebAppInfo(url=get_webapp_url(user_id)))]
         ])
         await update.message.reply_text(
             "📱 <b>Anatomiya Yordamchi MiniApp:</b>\n\n"
@@ -554,7 +702,7 @@ async def bilet_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     t_obj = TICKETS_BY_NUM.get(num)
     await target_msg.reply_text(
         format_ticket_message(t_obj),
-        reply_markup=get_ticket_inline_keyboard(num),
+        reply_markup=get_ticket_inline_keyboard(num, user_id),
         parse_mode="HTML"
     )
 
@@ -576,7 +724,7 @@ async def random_ticket_handler(update: Update, context: ContextTypes.DEFAULT_TY
         
     await target_msg.reply_text(
         format_ticket_message(rand_t),
-        reply_markup=get_ticket_inline_keyboard(rand_t["ticket"]),
+        reply_markup=get_ticket_inline_keyboard(rand_t["ticket"], user_id),
         parse_mode="HTML"
     )
     
@@ -644,13 +792,15 @@ async def search_handler(update: Update, context: ContextTypes.DEFAULT_TYPE, que
             break
             
     if not matches:
+        safe_q = html.escape(query_text, quote=False)
         await update.message.reply_text(
-            f"❌ «{query_text}» bo'yicha hech narsa topilmadi.\nBoshqa termin bilan qidirib ko'ring (masalan: <i>peshona, aorta, vagus, diafragma, jigar</i>).",
+            f"❌ «{safe_q}» bo'yicha hech narsa topilmadi.\nBoshqa termin bilan qidirib ko'ring (masalan: <i>peshona, aorta, vagus, diafragma, jigar</i>).",
             parse_mode="HTML"
         )
         return
         
     for t_num, q_obj in matches:
+        safe_question = html.escape(q_obj['question'], quote=False)
         if t_num > FREE_TICKETS_LIMIT and not is_pro:
             # Locked question preview
             btn_lock = [
@@ -658,7 +808,7 @@ async def search_handler(update: Update, context: ContextTypes.DEFAULT_TYPE, que
             ]
             await update.message.reply_text(
                 f"🏛️ <b>{t_num}-bilet, {q_obj['q_num']}-savol:</b>\n"
-                f"<b>{q_obj['question']}</b>\n\n"
+                f"<b>{safe_question}</b>\n\n"
                 f"🔒 <i>Ushbu savol to'liq javobi va darslik rasmi {t_num}-biletda bo'lib, PRO obuna orqali ochiladi.</i>",
                 reply_markup=InlineKeyboardMarkup(btn_lock),
                 parse_mode="HTML"
@@ -670,13 +820,13 @@ async def search_handler(update: Update, context: ContextTypes.DEFAULT_TYPE, que
                 search_btns.append([InlineKeyboardButton("🖼️ Darslikdagi sahifa / Rasmni ko'rish (HD)", callback_data=f"fig_{t_num}_{q_obj['q_num']}")])
             search_btns.append([InlineKeyboardButton(f"🎟️ To'liq {t_num}-biletni ko'rish", callback_data=f"show_ticket_{t_num}")])
 
-            await update.message.reply_text(
+            ans_html = format_answer_for_telegram(q_obj['answer'])
+            full_msg = (
                 f"🏛️ <b>{t_num}-bilet, {q_obj['q_num']}-savol:</b>\n"
-                f"<b>{q_obj['question']}</b>\n\n"
-                f"{q_obj['answer']}",
-                reply_markup=InlineKeyboardMarkup(search_btns),
-                parse_mode="HTML"
+                f"<b>{safe_question}</b>\n\n"
+                f"{ans_html}"
             )
+            await send_html_safe(update.message, full_msg, reply_markup=InlineKeyboardMarkup(search_btns))
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (
@@ -710,8 +860,8 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     file_id = photo_file.file_id
     
     uid = user.id
-    uname = f"@{user.username}" if user.username else "mavjud emas"
-    full_name = user.full_name or "Noma'lum"
+    uname = f"@{html.escape(user.username)}" if user.username else "mavjud emas"
+    full_name = html.escape(user.full_name or "Noma'lum")
     
     # 1. Reply to user
     await update.message.reply_text(
@@ -794,26 +944,28 @@ async def grant_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     set_user_pro(target_uid, True)
-    uname = f"@{udata.get('username')}" if udata.get("username") else ""
-    fname = udata.get("full_name") or "Foydalanuvchi"
+    uname = f"@{html.escape(udata.get('username'))}" if udata.get("username") else ""
+    fname = html.escape(udata.get("full_name") or "Foydalanuvchi")
     
-    # Update student menu button to PRO
-    try:
-        req = urllib.request.Request(
-            f"https://api.telegram.org/bot{BOT_TOKEN}/setChatMenuButton",
-            data=json.dumps({
-                "chat_id": target_uid,
-                "menu_button": {
-                    "type": "web_app",
-                    "text": "📱 Anatomiya (PRO)",
-                    "web_app": {"url": f"{WEBAPP_URL}?pro=1"}
-                }
-            }).encode("utf-8"),
-            headers={"Content-Type": "application/json"}
-        )
-        urllib.request.urlopen(req, timeout=5)
-    except Exception as e:
-        logger.warning(f"Could not update menu button for {target_uid}: {e}")
+    # Update student menu button to PRO asynchronously so it never blocks polling
+    def _update_menu_bg(uid):
+        try:
+            req = urllib.request.Request(
+                f"https://api.telegram.org/bot{BOT_TOKEN}/setChatMenuButton",
+                data=json.dumps({
+                    "chat_id": uid,
+                    "menu_button": {
+                        "type": "web_app",
+                        "text": "📱 Anatomiya (PRO)",
+                        "web_app": {"url": f"{WEBAPP_URL}?pro=1"}
+                    }
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"}
+            )
+            urllib.request.urlopen(req, timeout=5)
+        except Exception as e:
+            logger.warning(f"Could not update menu button for {uid}: {e}")
+    threading.Thread(target=_update_menu_bg, args=(target_uid,), daemon=True).start()
 
     # Notify student with direct WebApp button and PIN
     try:
@@ -873,14 +1025,14 @@ async def users_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     for idx, (uid, u) in enumerate(users.items(), 1):
         status_badge = "🌟 PRO" if u.get("is_pro") else "🆓 Bepul"
-        uname = f"@{u.get('username')}" if u.get("username") else "usernamesiz"
+        uname = f"@{html.escape(u.get('username'))}" if u.get("username") else "usernamesiz"
         joined = u.get("created_at") or u.get("updated_at") or "—"
-        full_name = u.get("full_name") or "Noma'lum"
+        full_name = html.escape(u.get("full_name") or "Noma'lum")
         msg += f"{idx}. <b>{full_name}</b> ({uname})\n"
         msg += f"   • ID: <code>{uid}</code> | {status_badge}\n"
         msg += f"   • Vaqti: {joined}\n\n"
         
-    await update.message.reply_text(msg, parse_mode="HTML")
+    await send_html_safe(update.message, msg)
 
 # --- CALLBACK QUERY HANDLER ---
 async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -982,7 +1134,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if t_obj:
             await query.message.reply_text(
                 format_ticket_message(t_obj),
-                reply_markup=get_ticket_inline_keyboard(t_num),
+                reply_markup=get_ticket_inline_keyboard(t_num, user_id),
                 parse_mode="HTML"
             )
     elif data.startswith("ans_"):
@@ -1006,16 +1158,17 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if fig_name:
                 btn_rows.append([InlineKeyboardButton("🖼️ Darslikdagi sahifa / Rasmni ko'rish (HD)", callback_data=f"fig_{t_num}_{q_idx+1}")])
             if WEBAPP_URL:
-                btn_rows.append([InlineKeyboardButton("📱 WebApp-da ko'rish (Interaktiv)", web_app=WebAppInfo(url=WEBAPP_URL))])
+                btn_rows.append([InlineKeyboardButton("📱 WebApp-da ko'rish (Interaktiv)", web_app=WebAppInfo(url=get_webapp_url(user_id)))])
             btn_rows.append([InlineKeyboardButton("🔙 Biletga qaytish", callback_data=f"show_ticket_{t_num}")])
 
-            await query.message.reply_text(
+            safe_q = html.escape(q_data['question'], quote=False)
+            ans_html = format_answer_for_telegram(q_data['answer'])
+            full_msg = (
                 f"🏛️ <b>{t_num}-bilet, {q_idx+1}-savol:</b>\n"
-                f"<b>{q_data['question']}</b>\n\n"
-                f"{q_data['answer']}",
-                parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup(btn_rows)
+                f"<b>{safe_q}</b>\n\n"
+                f"{ans_html}"
             )
+            await send_html_safe(query.message, full_msg, reply_markup=InlineKeyboardMarkup(btn_rows))
     elif data.startswith("fig_"):
         parts = data.split("_")
         t_num = int(parts[1])
@@ -1037,25 +1190,38 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if fig_path and os.path.exists(fig_path):
                 vol_num = q_data.get("volume") or q_data.get("pdf_vol", 1)
                 page_num = q_data.get("pdf_page", "")
+                safe_q = html.escape(q_data['question'], quote=False)
+                safe_cat = html.escape(q_data.get('category', ''), quote=False)
                 caption = (
                     f"📖 <b>A.G'. Ahmedov darsligi ({vol_num}-jild{', ' + str(page_num) + '-bet' if page_num else ''})</b>\n"
-                    f"📌 <b>Savol:</b> {q_data['question']}\n"
-                    f"🏷️ <b>Bo'lim:</b> {q_data['category']}"
-                )
+                    f"📌 <b>Savol:</b> {safe_q}\n"
+                    f"🏷️ <b>Bo'lim:</b> {safe_cat}"
+                )[:1000]
                 btn_rows = [
                     [InlineKeyboardButton("📖 Javobni qayta o'qish", callback_data=f"ans_{t_num}_{q_idx+1}")],
                     [InlineKeyboardButton("🔙 Biletga qaytish", callback_data=f"show_ticket_{t_num}")]
                 ]
                 if WEBAPP_URL:
-                    btn_rows.insert(0, [InlineKeyboardButton("📱 WebApp-da ochish (Ultra HD & Zoom)", web_app=WebAppInfo(url=WEBAPP_URL))])
+                    btn_rows.insert(0, [InlineKeyboardButton("📱 WebApp-da ochish (Ultra HD & Zoom)", web_app=WebAppInfo(url=get_webapp_url(user_id)))])
                 
-                with open(fig_path, "rb") as photo_file:
+                cached_fid = FIG_FILE_IDS.get(fig_path)
+                if cached_fid:
                     await query.message.reply_photo(
-                        photo=photo_file,
+                        photo=cached_fid,
                         caption=caption,
                         parse_mode="HTML",
                         reply_markup=InlineKeyboardMarkup(btn_rows)
                     )
+                else:
+                    with open(fig_path, "rb") as photo_file:
+                        sent_msg = await query.message.reply_photo(
+                            photo=photo_file,
+                            caption=caption,
+                            parse_mode="HTML",
+                            reply_markup=InlineKeyboardMarkup(btn_rows)
+                        )
+                        if sent_msg and sent_msg.photo:
+                            FIG_FILE_IDS[fig_path] = sent_msg.photo[-1].file_id
             else:
                 await query.message.reply_text("Rasm fayli topilmadi.")
 
@@ -1099,7 +1265,7 @@ async def chat_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
             if t_obj:
                 await update.message.reply_text(
                     format_ticket_message(t_obj),
-                    reply_markup=get_ticket_inline_keyboard(num),
+                    reply_markup=get_ticket_inline_keyboard(num, user_id),
                     parse_mode="HTML"
                 )
                 return
@@ -1110,6 +1276,9 @@ async def chat_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
 async def global_user_tracker(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update and update.effective_user:
         track_user(update.effective_user)
+
+async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    logger.error(f"Unhandled exception while handling update {update}: {context.error}", exc_info=context.error)
 
 def main():
     logger.info("Initializing Anatomiya Yordamchi Bot & MiniApp...")
@@ -1124,8 +1293,9 @@ def main():
     # 3. Start Keep-Awake Self-Ping Thread (24/7 Sleep Prevention on Render)
     threading.Thread(target=keep_awake_worker, daemon=True).start()
 
-    # 4. Build Telegram Bot Application
-    app = ApplicationBuilder().token(BOT_TOKEN).build()
+    # 4. Build Telegram Bot Application with concurrent updates enabled for zero-lag UX
+    app = ApplicationBuilder().token(BOT_TOKEN).concurrent_updates(True).build()
+    app.add_error_handler(global_error_handler)
     
     # Global User Tracker (captures ANY user interaction: /start, buttons, text, photos)
     app.add_handler(TypeHandler(Update, global_user_tracker), group=-1)
