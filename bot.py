@@ -58,6 +58,9 @@ EXAM_DIR = os.path.abspath(os.path.join(BASE_DIR, "..", "anatomy-exam"))
 CF_PATH = os.path.abspath(os.path.join(BASE_DIR, "..", "cloudflared.exe"))
 DATA_PATH = os.path.join(BASE_DIR, "bot_data.json")
 USERS_FILE = os.path.join(BASE_DIR, "users.json")
+CONFIG_FILE = os.path.join(BASE_DIR, "bot_config.json")
+CONTACT_USERNAME = "@Almedicus"
+CONTACT_URL = "https://t.me/Almedicus"
 
 # Global WebApp URL (Permanent GitHub Pages or Cloudflare Tunnel)
 WEBAPP_URL = os.getenv("ANATOMY_WEBAPP_URL", "https://almedicus-production.github.io/anatomiya/")
@@ -98,8 +101,45 @@ def save_users(users_dict):
         except Exception as e:
             logger.error(f"Error saving users.json: {e}")
 
+# --- BOT MODE CONFIG (FREE / PAID) ---
+_CONFIG_CACHE = None
+
+def load_config():
+    global _CONFIG_CACHE
+    with _USERS_LOCK:
+        if _CONFIG_CACHE is not None:
+            return _CONFIG_CACHE
+        if os.path.exists(CONFIG_FILE):
+            try:
+                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                    _CONFIG_CACHE = json.load(f)
+                    return _CONFIG_CACHE
+            except Exception as e:
+                logger.error(f"Error reading bot_config.json: {e}")
+        _CONFIG_CACHE = {"free_mode": False}
+        return _CONFIG_CACHE
+
+def save_config(cfg):
+    global _CONFIG_CACHE
+    with _USERS_LOCK:
+        _CONFIG_CACHE = cfg
+        try:
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            logger.error(f"Error saving bot_config.json: {e}")
+
+def is_free_mode() -> bool:
+    return bool(load_config().get("free_mode", False))
+
+def set_free_mode(enabled: bool):
+    cfg = load_config()
+    cfg["free_mode"] = bool(enabled)
+    cfg["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    save_config(cfg)
+
 def is_user_pro(user_id: int) -> bool:
-    if user_id == ADMIN_ID:
+    if is_free_mode() or user_id == ADMIN_ID:
         return True
     users = load_users()
     u = users.get(str(user_id))
@@ -259,6 +299,14 @@ class QuietHandler(SimpleHTTPRequestHandler):
             except Exception as e:
                 logger.error(f"Error in GET ping_user: {e}")
 
+        if parsed.path == "/api/config":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(json.dumps({"free_mode": is_free_mode()}).encode("utf-8"))
+            return
+
         if self.path in ["/", "/health", "/ping"]:
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
@@ -305,14 +353,15 @@ def keep_awake_worker():
 # --- PERMANENT TELEGRAM MENU BUTTON MANAGER ---
 def set_telegram_menu_url(url=None):
     if not url:
-        url = WEBAPP_URL
+        url = f"{WEBAPP_URL}?pro=1&free=1" if is_free_mode() else WEBAPP_URL
     try:
+        btn_text = "📱 Anatomiya WebApp" if is_free_mode() else "📱 Anatomiya WebApp"
         req = urllib.request.Request(
             f"https://api.telegram.org/bot{BOT_TOKEN}/setChatMenuButton",
             data=json.dumps({
                 "menu_button": {
                     "type": "web_app",
-                    "text": "📱 Anatomiya WebApp",
+                    "text": btn_text,
                     "web_app": {"url": url}
                 }
             }).encode("utf-8"),
@@ -323,7 +372,25 @@ def set_telegram_menu_url(url=None):
     except Exception as e:
         logger.warning(f"Could not auto-update Telegram Menu Button: {e}")
 
-# --- PRO MESSAGE TEXT & HELPER ---
+# --- DONATE, CONTACT & PRO MESSAGE HELPERS ---
+def get_donate_message_text():
+    return (
+        "💝 <b>Loyihani qo‘llab-quvvatlash (Donat)</b>\n\n"
+        "❤️ <b>Bizni qo‘llab-quvvatlaganingiz loyihani yanada rivojlanishiga</b>, "
+        "talabalar uchun yangi tibbiy imtihon bazalari va yanada qulay imkoniyatlar yaratishimizga katta hissa qo‘shadi!\n\n"
+        "💳 <b>Donat uchun karta raqami:</b>\n"
+        f"<code>{CARD_NUMBER}</code>\n"
+        "<i>(Karta raqami ustiga bossangiz, avtomatik nusxalanadi)</i>\n\n"
+        "🩺 Imtihonlarda barchangizga yuksak natijalar tilaymiz!"
+    )
+
+def get_contact_message_text():
+    return (
+        "📞 <b>Biz bilan aloqa</b>\n\n"
+        "Loyiha bo‘yicha savollar, takliflar, xatoliklar yoki hamkorlik masalalari yuzasidan bizga murojaat qilishingiz mumkin:\n\n"
+        f"✈️ <b>Telegram:</b> {CONTACT_USERNAME}"
+    )
+
 def get_pro_message_text():
     return (
         "⭐️ <b>Anatomiya Yordamchi — PRO Obuna</b>\n\n"
@@ -346,24 +413,36 @@ def get_pro_message_text():
 
 # --- WEBAPP URL & KEYBOARDS ---
 def get_webapp_url(user_id: int = 0) -> str:
+    if is_free_mode():
+        return f"{WEBAPP_URL}?pro=1&free=1&uid={user_id}"
     if user_id and is_user_pro(user_id):
         return f"{WEBAPP_URL}?pro=1&uid={user_id}"
     return WEBAPP_URL
 
 def get_main_reply_keyboard(user_id: int = 0):
     rows = []
-    is_pro = is_user_pro(user_id) if user_id else False
-    w_url = f"{WEBAPP_URL}?pro=1&uid={user_id}" if is_pro else WEBAPP_URL
+    free_mode = is_free_mode()
+    is_pro = is_user_pro(user_id) if user_id else free_mode
+    w_url = get_webapp_url(user_id)
     if WEBAPP_URL:
-        btn_text = "📱 Anatomiya WebApp (🌟 PRO)" if is_pro else "📱 Anatomiya WebApp (Interaktiv)"
+        if free_mode:
+            btn_text = "📱 Anatomiya WebApp (50 Bilet Bepul)"
+        elif is_pro:
+            btn_text = "📱 Anatomiya WebApp (🌟 PRO)"
+        else:
+            btn_text = "📱 Anatomiya WebApp (Interaktiv)"
         rows.append([KeyboardButton(btn_text, web_app=WebAppInfo(url=w_url))])
     
-    pro_btn_text = "🌟 PRO Faol (50 Bilet)" if is_pro else "⭐ PRO Obuna (9 000 so'm)"
     rows.extend([
         [KeyboardButton("🎲 Tasodifiy Bilet Olish (Imtihon)")],
-        [KeyboardButton("📋 Biletlar Ro'yxati"), KeyboardButton("🔍 Qidiruv (Termin/A'zo)")],
-        [KeyboardButton(pro_btn_text), KeyboardButton("ℹ️ Imtihon Yo'riqnomasi")]
+        [KeyboardButton("📋 Biletlar Ro'yxati"), KeyboardButton("🔍 Qidiruv (Termin/A'zo)")]
     ])
+    if free_mode or is_pro:
+        rows.append([KeyboardButton("💝 Donat"), KeyboardButton("📞 Biz bilan aloqa")])
+        rows.append([KeyboardButton("ℹ️ Imtihon Yo'riqnomasi")])
+    else:
+        rows.append([KeyboardButton("⭐ PRO Obuna (9 000 so'm)"), KeyboardButton("💝 Donat")])
+        rows.append([KeyboardButton("📞 Biz bilan aloqa"), KeyboardButton("ℹ️ Imtihon Yo'riqnomasi")])
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 def get_ticket_inline_keyboard(ticket_num: int, user_id: int = 0):
@@ -603,11 +682,16 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ])
     if is_pro:
         inline_btns.append([
-            InlineKeyboardButton("🌟 PRO Faol (50 Bilet Ochiq)", callback_data="btn_pro_status")
+            InlineKeyboardButton("💝 Donat", callback_data="btn_donate"),
+            InlineKeyboardButton("📞 Biz bilan aloqa", callback_data="btn_contact")
         ])
     else:
         inline_btns.append([
             InlineKeyboardButton("⭐ PRO Obuna (9 000 so'm)", callback_data="btn_buy_pro")
+        ])
+        inline_btns.append([
+            InlineKeyboardButton("💝 Donat", callback_data="btn_donate"),
+            InlineKeyboardButton("📞 Biz bilan aloqa", callback_data="btn_contact")
         ])
 
     await update.message.reply_text(
@@ -622,11 +706,80 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="HTML"
     )
 
+async def donat_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    target_msg = update.effective_message or (update.callback_query and update.callback_query.message)
+    user_id = update.effective_user.id if update.effective_user else 0
+    btns = [
+        [InlineKeyboardButton("📞 Biz bilan aloqa (@Almedicus)", url=CONTACT_URL)],
+        [InlineKeyboardButton("📋 Biletlar Ro'yxati", callback_data="btn_tickets_list")]
+    ]
+    if WEBAPP_URL:
+        btns.insert(0, [InlineKeyboardButton("📱 Anatomiya WebApp", web_app=WebAppInfo(url=get_webapp_url(user_id)))])
+    await target_msg.reply_text(
+        get_donate_message_text(),
+        reply_markup=InlineKeyboardMarkup(btns),
+        parse_mode="HTML"
+    )
+
+async def aloqa_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    target_msg = update.effective_message or (update.callback_query and update.callback_query.message)
+    btns = [
+        [InlineKeyboardButton(f"✈️ {CONTACT_USERNAME} ga yozish", url=CONTACT_URL)],
+        [InlineKeyboardButton("💝 Loyihani qo'llab-quvvatlash (Donat)", callback_data="btn_donate")]
+    ]
+    await target_msg.reply_text(
+        get_contact_message_text(),
+        reply_markup=InlineKeyboardMarkup(btns),
+        parse_mode="HTML"
+    )
+
+async def bepul_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or update.effective_user.id != ADMIN_ID:
+        return
+    set_free_mode(True)
+    threading.Thread(target=set_telegram_menu_url, args=(f"{WEBAPP_URL}?pro=1&free=1",), daemon=True).start()
+    await update.message.reply_text(
+        "✅ <b>BOT TO‘LIQ BEPUL REJIMGA O‘TKAZILDI!</b>\n\n"
+        "• Endi barcha <b>50 ta bilet</b>, javoblar va rasmlar <b>hamma foydalanuvchilar uchun 100% BEPUL</b> ochiq.\n"
+        "• MiniApp ham barcha foydalanuvchilar uchun avtomatik ochildi.\n"
+        "• To‘lov tugmasi o‘rniga <b>💝 Donat</b> va <b>📞 Biz bilan aloqa (@Almedicus)</b> bo‘limlari ko‘rsatiladi.\n\n"
+        "<i>(Agar kelajakda yana pulli rejimga qaytarmoqchi bo‘lsangiz: /pulli buyrug‘ini yuboring.)</i>",
+        reply_markup=get_main_reply_keyboard(ADMIN_ID),
+        parse_mode="HTML"
+    )
+
+async def pulli_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or update.effective_user.id != ADMIN_ID:
+        return
+    set_free_mode(False)
+    threading.Thread(target=set_telegram_menu_url, args=(WEBAPP_URL,), daemon=True).start()
+    await update.message.reply_text(
+        "🔒 <b>BOT PULLI (PRO) REJIMGA QAYTARILDI!</b>\n\n"
+        "• 1–7-biletlar bepul, 8–50-biletlar PRO obuna orqali ochiladi.\n"
+        "<i>(Qayta hammaga bepul qilish uchun /bepul buyrug‘ini yuboring.)</i>",
+        reply_markup=get_main_reply_keyboard(ADMIN_ID),
+        parse_mode="HTML"
+    )
+
 async def pro_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     target_msg = update.effective_message or (update.callback_query and update.callback_query.message)
     user_id = update.effective_user.id if update.effective_user else 0
     
-    if is_user_pro(user_id):
+    if is_free_mode():
+        text = (
+            "🎉 <b>Bot barcha foydalanuvchilar uchun 100% BEPUL!</b>\n\n"
+            "Barcha 50 ta imtihon bileti, to'liq javoblar va rasmlar hech qanday cheklovsiz ochiq.\n\n"
+            + get_donate_message_text()
+        )
+        btns = [
+            [InlineKeyboardButton("📋 50 ta Biletlar Ro'yxati", callback_data="btn_tickets_list")],
+            [InlineKeyboardButton("🎲 Tasodifiy Bilet Olish", callback_data="btn_rand_ticket")],
+            [InlineKeyboardButton("📞 Biz bilan aloqa (@Almedicus)", url=CONTACT_URL)]
+        ]
+        if WEBAPP_URL:
+            btns.insert(0, [InlineKeyboardButton("📱 Anatomiya WebApp", web_app=WebAppInfo(url=get_webapp_url(user_id)))])
+        await target_msg.reply_text(text, reply_markup=InlineKeyboardMarkup(btns), parse_mode="HTML")
+    elif is_user_pro(user_id):
         text = (
             "🌟 <b>Sizda PRO obuna faol!</b>\n\n"
             "Barcha 50 ta imtihon bileti, to'liq javoblar, darslik rasmlari va qidiruv siz uchun 100% ochiq. "
@@ -844,10 +997,19 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/bilet <i>[1-50]</i> — Biletni ochish (masalan: <code>/bilet 1</code>)\n"
         "/random — Tasodifiy imtihon bileti\n"
         "/search <i>[termin]</i> — Qidiruv (masalan: <code>/search vagus</code>)\n"
-        "/pro — PRO obuna ma'lumotlari va faollashtirish\n"
+        "/donat — Loyihani qo'llab-quvvatlash (Donat)\n"
+        "/aloqa — Biz bilan aloqa (@Almedicus)\n"
         "/webapp — Telegram MiniApp-ni ochish\n"
         "/help — Ushbu yo'riqnoma"
     )
+    if update.effective_user and update.effective_user.id == ADMIN_ID:
+        text += (
+            "\n\n🛠️ <b>Admin buyruqlari:</b>\n"
+            "/bepul — Bot va MiniApp-ni hammaga 100% bepul qilish\n"
+            "/pulli — 8–50 biletlarni yana PRO rejimiga o‘tkazish\n"
+            "/grant <i>[ID/@username]</i> — Foydalanuvchiga PRO berish\n"
+            "/users — Barcha foydalanuvchilar ro‘yxati"
+        )
     await update.message.reply_text(text, parse_mode="HTML")
 
 # --- RECEIPT PHOTO HANDLER ---
@@ -1043,6 +1205,10 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     if data in ["btn_buy_pro", "btn_pro_status"]:
         await pro_command(update, context)
+    elif data == "btn_donate":
+        await donat_command(update, context)
+    elif data == "btn_contact":
+        await aloqa_command(update, context)
     elif data == "btn_rand_ticket":
         await random_ticket_handler(update, context)
     elif data == "btn_tickets_list":
@@ -1238,6 +1404,10 @@ async def chat_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         await list_tickets_handler(update, context)
     elif text in ["⭐ PRO Obuna (9 000 so'm)", "⭐ PRO Obuna", "🌟 PRO Faol (50 Bilet)", "🌟 PRO Faol"]:
         await pro_command(update, context)
+    elif text in ["💝 Donat", "💝 Donat (Qo'llab-quvvatlash)"]:
+        await donat_command(update, context)
+    elif text in ["📞 Biz bilan aloqa", "📞 Aloqa"]:
+        await aloqa_command(update, context)
     elif text == "🔍 Qidiruv (Termin/A'zo)":
         await update.message.reply_text(
             "🔍 Qidirmoqchi bo'lgan suyak, a'zo yoki termin nomini yozing (masalan: <code>peshona</code>, <code>yurak</code>, <code>chakka</code>, <code>vagus</code>):",
@@ -1305,6 +1475,10 @@ def main():
     app.add_handler(CommandHandler("random", random_ticket_handler))
     app.add_handler(CommandHandler("search", lambda u, c: search_handler(u, c, " ".join(c.args)) if c.args else u.message.reply_text("Qidiruv so'zini kiriting, masalan: <code>/search vagus</code>", parse_mode="HTML")))
     app.add_handler(CommandHandler("pro", pro_command))
+    app.add_handler(CommandHandler(["donat", "donate"], donat_command))
+    app.add_handler(CommandHandler(["aloqa", "contact"], aloqa_command))
+    app.add_handler(CommandHandler(["bepul", "free"], bepul_command))
+    app.add_handler(CommandHandler(["pulli", "paid"], pulli_command))
     app.add_handler(CommandHandler(["grant", "grand"], grant_command))
     app.add_handler(CommandHandler("revoke", revoke_command))
     app.add_handler(CommandHandler("users", users_command))
