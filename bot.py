@@ -49,7 +49,7 @@ load_dotenv()
 BOT_TOKEN = os.getenv("ANATOMY_BOT_TOKEN", os.getenv("TELEGRAM_BOT_TOKEN", "9174943118:AAGiWUngZpcGNGEyK9IVpSjBqkA08vPIBrU"))
 ADMIN_ID = int(os.getenv("ADMIN_ID", "8007230026"))
 FREE_TICKETS_LIMIT = 7
-PRO_PRICE = "9 000 so'm"
+PRO_PRICE = "19 990 so'm"
 CARD_NUMBER = "4916990333391214"
 
 HTTP_PORT = int(os.getenv("PORT", os.getenv("ANATOMY_HTTP_PORT", "8085")))
@@ -401,12 +401,12 @@ def get_pro_message_text():
         " • 250 ta imtihon savolining batafsil tahlili\n"
         " • A.G'. Ahmedov darsligidagi barcha HD sahifa va rasmlar\n"
         " • Barcha biletlar bo'yicha imtihon trenajyori va cheksiz qidiruv\n\n"
-        "💰 <b>Bir martalik to'lov:</b> 9 000 so'm (butun imtihon mavsumi uchun)\n\n"
+        "💰 <b>Bir martalik to'lov:</b> 19 990 so'm (butun imtihon mavsumi uchun)\n\n"
         "💳 <b>Karta raqami:</b>\n"
         "<code>4916990333391214</code>\n"
         "<i>(Karta raqami ustiga bossangiz, avtomatik nusxalanadi)</i>\n\n"
         "📸 <b>Qanday faollashtiriladi?</b>\n"
-        "1. Yuqoridagi kartaga <b>9 000 so'm</b> o'tkazing.\n"
+        "1. Yuqoridagi kartaga <b>19 990 so'm</b> o'tkazing.\n"
         "2. To'lov cheki (skrinshot)ni to'g'ridan-to'g'ri <b>ushbu botga rasm sifatida yuboring</b>.\n"
         "3. Administrator chekni tasdiqlashi bilan barcha 50 ta bilet siz uchun bir zumda ochiladi! ✅"
     )
@@ -441,7 +441,7 @@ def get_main_reply_keyboard(user_id: int = 0):
         rows.append([KeyboardButton("💝 Donat"), KeyboardButton("📞 Biz bilan aloqa")])
         rows.append([KeyboardButton("ℹ️ Imtihon Yo'riqnomasi")])
     else:
-        rows.append([KeyboardButton("⭐ PRO Obuna (9 000 so'm)"), KeyboardButton("💝 Donat")])
+        rows.append([KeyboardButton("⭐ PRO Obuna (19 990 so'm)"), KeyboardButton("💝 Donat")])
         rows.append([KeyboardButton("📞 Biz bilan aloqa"), KeyboardButton("ℹ️ Imtihon Yo'riqnomasi")])
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
@@ -687,7 +687,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ])
     else:
         inline_btns.append([
-            InlineKeyboardButton("⭐ PRO Obuna (9 000 so'm)", callback_data="btn_buy_pro")
+            InlineKeyboardButton("⭐ PRO Obuna (19 990 so'm)", callback_data="btn_buy_pro")
         ])
         inline_btns.append([
             InlineKeyboardButton("💝 Donat", callback_data="btn_donate"),
@@ -839,7 +839,7 @@ async def bilet_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Check PRO status for tickets > 7
     if num > FREE_TICKETS_LIMIT and not is_user_pro(user_id):
         pro_btns = [
-            [InlineKeyboardButton("⭐ PRO Obuna Olish (9 000 so'm)", callback_data="btn_buy_pro")],
+            [InlineKeyboardButton("⭐ PRO Obuna Olish (19 990 so'm)", callback_data="btn_buy_pro")],
             [InlineKeyboardButton("📖 1–7 Bepul Biletlar Ro'yxati", callback_data="btn_tickets_list")]
         ]
         await target_msg.reply_text(
@@ -1039,7 +1039,7 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"👤 <b>Talaba:</b> {full_name}\n"
         f"🔗 <b>Username:</b> {uname}\n"
         f"🆔 <b>Telegram ID:</b> <code>{uid}</code>\n"
-        f"💰 <b>Ta'rif:</b> Anatomiya PRO (9 000 so'm)\n"
+        f"💰 <b>Ta'rif:</b> Anatomiya PRO (19 990 so'm)\n"
         f"⏰ <b>Vaqt:</b> {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
         "To'lovni tasdiqlaysizmi?"
     )
@@ -1283,7 +1283,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         t_num = int(data.replace("show_ticket_", ""))
         if t_num > FREE_TICKETS_LIMIT and not is_user_pro(user_id):
             pro_btns = [
-                [InlineKeyboardButton("⭐ PRO Obuna Olish (9 000 so'm)", callback_data="btn_buy_pro")],
+                [InlineKeyboardButton("⭐ PRO Obuna Olish (19 990 so'm)", callback_data="btn_buy_pro")],
                 [InlineKeyboardButton("📖 1–7 Bepul Biletlar Ro'yxati", callback_data="btn_tickets_list")]
             ]
             await query.message.reply_text(
@@ -1402,7 +1402,7 @@ async def chat_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         await random_ticket_handler(update, context)
     elif text in ["📋 Biletlar Ro'yxati", "📋 50 ta Biletlar Ro'yxati"]:
         await list_tickets_handler(update, context)
-    elif text in ["⭐ PRO Obuna (9 000 so'm)", "⭐ PRO Obuna", "🌟 PRO Faol (50 Bilet)", "🌟 PRO Faol"]:
+    elif text in ["⭐ PRO Obuna (19 990 so'm)", "⭐ PRO Obuna (9 000 so'm)", "⭐ PRO Obuna", "🌟 PRO Faol (50 Bilet)", "🌟 PRO Faol"]:
         await pro_command(update, context)
     elif text in ["💝 Donat", "💝 Donat (Qo'llab-quvvatlash)"]:
         await donat_command(update, context)
@@ -1420,7 +1420,7 @@ async def chat_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         if 1 <= num <= 50:
             if num > FREE_TICKETS_LIMIT and not is_user_pro(user_id):
                 pro_btns = [
-                    [InlineKeyboardButton("⭐ PRO Obuna Olish (9 000 so'm)", callback_data="btn_buy_pro")],
+                    [InlineKeyboardButton("⭐ PRO Obuna Olish (19 990 so'm)", callback_data="btn_buy_pro")],
                     [InlineKeyboardButton("📖 1–7 Bepul Biletlar Ro'yxati", callback_data="btn_tickets_list")]
                 ]
                 await update.message.reply_text(
