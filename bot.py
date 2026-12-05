@@ -300,11 +300,17 @@ class QuietHandler(SimpleHTTPRequestHandler):
                 logger.error(f"Error in GET ping_user: {e}")
 
         if parsed.path == "/api/config":
+            qs = urllib.parse.parse_qs(parsed.query)
+            uid_str = qs.get("uid", ["0"])[0]
+            uid_val = int(uid_str) if uid_str.isdigit() else 0
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
-            self.wfile.write(json.dumps({"free_mode": is_free_mode()}).encode("utf-8"))
+            self.wfile.write(json.dumps({
+                "free_mode": is_free_mode(),
+                "is_pro": is_user_pro(uid_val) if uid_val else is_free_mode()
+            }).encode("utf-8"))
             return
 
         if self.path in ["/", "/health", "/ping"]:
@@ -1142,8 +1148,7 @@ async def grant_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             text=(
                 "🎉 <b>TABRIKLAYMIZ! PRO OBUNANGIZ FAOLLASHTIRILDI!</b>\n\n"
                 "Administrator tomonidan sizga barcha 50 ta imtihon bileti, to'liq javoblar va A.G'. Ahmedov darsligi rasmlari to'liq ochiq qilindi! ✅\n\n"
-                "📱 MiniApp-da ochish uchun quyidagi <b>«📱 Anatomiya WebApp (🌟 PRO Ochish)»</b> tugmasini bosing.\n"
-                "<i>(Agar WebApp-da qulf ko'rinsa, tezkor faollashtirish kodingiz: <code>4916</code>)</i>\n\n"
+                "📱 MiniApp-da ochish uchun quyidagi <b>«📱 Anatomiya WebApp (🌟 PRO Ochish)»</b> tugmasini bosing.\n\n"
                 "Imtihondan a'lo baho olishingizga tilakdoshmiz! 🌟"
             ),
             reply_markup=InlineKeyboardMarkup(student_btns),
@@ -1239,8 +1244,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 text=(
                     "🎉 <b>TABRIKLAYMIZ! PRO OBUNANGIZ FAOLLASHTIRILDI!</b>\n\n"
                     "Endi siz uchun barcha 50 ta imtihon bileti, to'liq javoblar va A.G'. Ahmedov darsligi rasmlari to'liq ochiq!\n\n"
-                    "📱 MiniApp-da ochish uchun quyidagi <b>«📱 Anatomiya WebApp (🌟 PRO Ochish)»</b> tugmasini bosing.\n"
-                    "<i>(Agar WebApp-da qulf ko'rinsa, tezkor faollashtirish kodingiz: <code>4916</code>)</i>\n\n"
+                    "📱 MiniApp-da ochish uchun quyidagi <b>«📱 Anatomiya WebApp (🌟 PRO Ochish)»</b> tugmasini bosing.\n\n"
                     "Imtihondan a'lo baho olishingizga tilakdoshmiz! 🌟"
                 ),
                 reply_markup=InlineKeyboardMarkup(student_btns),
